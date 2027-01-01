@@ -575,6 +575,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 return None;
             }
         };
+        // The key can stay the same when the result type changes. Track that
+        // lookup separately so a later member in the chain gets resolved again.
         let (ty, is_outside) = match self.view.ask(Question::Declared(key)) {
             Some(Answer::Declared(declared)) => (declared.ty, declared.is_outside),
             _ => (None, false),

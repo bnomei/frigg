@@ -1,4 +1,6 @@
-//! Goose syntax traversal and conservative name recovery around parse errors.
+//! Recover Goose declarations in the same order for indexing and reference lookup.
+//! Names that parse errors might hide can block a link without introducing a
+//! definition, as when an unmatched brace makes a local look global.
 
 use frigg_scip::Budget;
 use frigg_syntax::{Node, Parser, Tree};

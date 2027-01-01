@@ -1,7 +1,5 @@
-//! Semantic retrieval channel backed by manifest snapshot embeddings.
-//!
-//! Embeds the query, runs vector top-k against SQLite storage, retains chunk candidates with
-//! relative score floors, and reports channel health when embeddings or snapshots are missing.
+//! Search SQLite snapshot embeddings with one query vector across repositories. An older
+//! snapshot for the same provider and model can supply live passages with degraded health.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -132,6 +130,8 @@ impl SemanticRuntimeQueryEmbeddingExecutor for RuntimeSemanticQueryEmbeddingExec
     }
 }
 
+/// Move the blocking call and its cancellation token to a worker when the caller
+/// is already inside Tokio. A nested runtime cannot block on the caller's thread.
 pub(super) fn block_on_semantic_query_embedding(
     semantic_executor: &dyn SemanticRuntimeQueryEmbeddingExecutor,
     provider: SemanticRuntimeProvider,
@@ -295,6 +295,8 @@ pub(super) fn search_semantic_channel_hits(
     }
 
     let ranking_intent = HybridRankingIntent::from_query(query_text);
+    // Each repository gets a vector top-k query. Only the nearest chunks across
+    // all repositories share the candidate budget for loading previews.
     let semantic_candidate_limit = semantic_limit
         .saturating_mul(HYBRID_SEMANTIC_CANDIDATE_POOL_MULTIPLIER)
         .max(HYBRID_SEMANTIC_CANDIDATE_POOL_MIN);
@@ -721,6 +723,9 @@ fn semantic_chunk_end_column(chunk_text: &str) -> usize {
         .unwrap_or(1)
 }
 
+/// Consume hits in descending score order and return up to two chunks per file
+/// plus the distinct file count. Overlap and runtime witnesses can bypass the
+/// relative score floor, not the document or chunk caps.
 pub(super) fn retain_semantic_hits_for_query(
     hits: Vec<HybridChannelHit>,
     query_text: &str,

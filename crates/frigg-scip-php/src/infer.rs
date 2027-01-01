@@ -1,4 +1,6 @@
 //! Infer member and call types from receiver bindings, declarations and argument types.
+//! A union can yield useful navigation targets even when unresolved alternatives
+//! prevent inferring the result type.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -144,6 +146,8 @@ impl<'v, 'c> Infer<'v, 'c> {
     pub(crate) fn members(&self, ty: &Ty, wanted: Wanted<'_>, bounds: &Bounds) -> Targets<'v> {
         let mut targets = Targets::default();
         self.add_members(ty, wanted, bounds, &mut targets, 0);
+        // A truncated search can miss a more specific declaration. Do not let
+        // the order in which alternatives were visited determine the links.
         if targets.found.len() > MAX_TARGETS || targets.is_cut || self.view.budget.is_spent() {
             targets.found.clear();
             targets.known.clear();

@@ -38,13 +38,15 @@ pub struct File {
 pub struct Summary {
     /// Source and consumer files, including unreadable ones. Excludes [`Role::Manifest`].
     pub files: usize,
-    /// New or changed texts processed, including manifests and consumers.
+    /// New or changed texts processed, including manifests and consumers. Excludes
+    /// reads that only confirm a content match after a signature change.
     pub read: usize,
     /// Documents encoded rather than reused.
     pub resolved: usize,
     /// Files with newly missing text or facts, exhausted budgets or truncated documents.
     pub unfinished: usize,
-    /// All documents were reused without calling `take`.
+    /// All documents were reused without calling `take`. The returned state may
+    /// still contain updated file signatures.
     pub is_unchanged: bool,
 }
 
@@ -233,15 +235,19 @@ impl<T, F: FnMut(usize, T) -> io::Result<()>> InOrder<T, F> {
 
 /// Updates repository documents and returns the state for the next run.
 ///
-/// Supply `files` in path order. Files without a [`Role`] are ignored. Missing or
-/// incompatible `earlier` state triggers a fresh run.
+/// Supply `files` in path order. Files without a [`Role`] are ignored. Pass `earlier`
+/// only with the matching encoded documents: state contains facts and dependencies,
+/// not document bodies. Missing or incompatible state triggers a fresh run.
 ///
-/// Workers can call `read` more than once per file. `None` during declaration means
-/// unknown facts and forces a retry next run, even with the same signature.
+/// Workers can call `read` more than once per file. A failed read during declaration
+/// leaves facts unknown. The next run retries unreadable files and files whose text
+/// differed at resolution, even with the same signature.
 ///
-/// `encode` runs in parallel. `take` receives documents in path order, with `None`
-/// for reuse. Manifests produce no callback. If [`Summary::is_unchanged`] is true,
-/// `take` is never called. Worker pool creation and `take` errors propagate.
+/// Keep `encode` free of side effects: it runs in parallel and may repeat if earlier
+/// files exhaust the shared budget. `take` receives documents in path order, with
+/// `None` for reuse. Manifests produce no callback. If [`Summary::is_unchanged`] is
+/// true, `take` is never called. Worker pool creation errors propagate; the first
+/// `take` error stops delivery without rolling back earlier calls.
 pub fn update<L: Language, T: Send>(
     language: &L,
     threads: usize,
@@ -580,8 +586,9 @@ where
                 asked.sort_unstable();
             }
         });
+        // Count even unreadable and unstable files: their deletion can change lookups
+        // in other files. Omit their records to force a retry if they are still listed.
         put_number(&mut state, files.len() as u64);
-        // Omit unstable and unreadable records to force a retry next run.
         let files = files.iter().zip(resolved.iter());
         let files = files.filter(|(_, resolved)| resolved.is_current);
         let files =
@@ -620,7 +627,7 @@ struct Resolver<'a, L: Language, R, E> {
     is_same_project: bool,
     /// Cleared by ordered delivery when earlier files overdraw the shared pool.
     has_shared: AtomicBool,
-    /// Lazily refreshed answers indexed by previous question position.
+    /// Current IDs and fingerprints indexed by previous question position.
     known: Vec<OnceLock<Known>>,
 }
 

@@ -1,5 +1,5 @@
-//! Selection facts: candidate static features, rolling coverage state, and blended base score
-//! (path quality already applied) for diversification and companion rules.
+//! Greedy selection starts from the blended score scaled by path quality. Only coverage
+//! from prior picks changes between rounds; path and excerpt features stay fixed.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -185,6 +185,7 @@ impl<'a> SelectionCandidate<'a> {
             .collect::<Vec<_>>();
         let has_path_witness_source = !path_witness_paths.is_empty();
         let normalized_candidate_path = without_current_directory(&evidence.document.path);
+        // A self-witness establishes provenance but says nothing about nearby files.
         let path_witness_subtree_affinity = path_witness_paths
             .iter()
             .map(|source_path| {
@@ -237,6 +238,7 @@ fn parse_path_witness_source_path(source: &str) -> Option<&str> {
     Some(path)
 }
 
+/// Append-only record of selected witnesses. Rebuild it after replacing a match.
 #[derive(Debug, Default)]
 pub(crate) struct SelectionState {
     coverage: SelectionCoverageState,
@@ -257,7 +259,8 @@ impl SelectionState {
         state
     }
 
-    /// Only a change in coverage can invalidate this candidate's selection score.
+    /// Start with default coverage or reuse this candidate's last result from the same state.
+    /// Only a changed snapshot can invalidate its selection score.
     pub(crate) fn coverage_of(
         &self,
         candidate: &SelectionCandidate<'_>,
@@ -561,6 +564,8 @@ impl SelectionFacts {
         facts
     }
 
+    /// Refresh the same candidate's coverage without losing subtree affinity supplied
+    /// by path witnesses before the first runtime anchor was selected.
     pub(crate) fn set_coverage(
         &mut self,
         candidate: &SelectionCandidate<'_>,

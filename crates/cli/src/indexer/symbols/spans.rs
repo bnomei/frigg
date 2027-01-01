@@ -2,7 +2,8 @@
 
 use super::*;
 
-/// Builds a 1-based line/column [`SourceSpan`] from clamped byte offsets into `source`.
+/// Clamps both offsets to the source length. A reversed range becomes empty at
+/// the clamped start. Offsets need not fall on UTF-8 character boundaries.
 pub(crate) fn source_span_from_offsets(
     source: &str,
     start_byte: usize,

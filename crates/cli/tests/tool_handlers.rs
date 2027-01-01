@@ -585,6 +585,7 @@ fn rewrite_file_with_new_mtime(path: &Path, contents: &str) {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(system_time_to_unix_nanos);
 
+    // Same-size edits need a distinct timestamp to invalidate a metadata-based snapshot.
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(20));
         fs::write(path, contents).expect("rewritten fixture file should persist");

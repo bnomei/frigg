@@ -1,4 +1,6 @@
 //! Infers Go type arguments by unifying call arguments and iterating dependent constraints.
+//! The substitutions specialize result types for later selectors. They do not establish
+//! that the call satisfies every constraint.
 
 use crate::resolver::Resolver;
 use crate::types::{Form, Owner, Ty, Tys};

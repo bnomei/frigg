@@ -25,7 +25,8 @@ pub(crate) struct WorkspaceFreshnessInput {
     pub(crate) live_tool_names: Vec<String>,
 }
 
-/// Derives the authoritative freshness axes without IO, locking, lease changes, or indexing.
+/// Derive post-edit guidance and per-tool freshness without querying storage or the watcher.
+/// Waiting is an option only while a leased watcher is debouncing or refreshing.
 pub(crate) fn derive_workspace_freshness(
     input: &WorkspaceFreshnessInput,
 ) -> WorkspaceFreshnessSummary {

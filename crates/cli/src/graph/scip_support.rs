@@ -68,7 +68,9 @@ pub(crate) fn scip_index_covers(
 
 /// Merges SCIP artifacts with a repository's existing precise graph.
 ///
-/// Later artifacts replace labels for the same symbol and roles at the same site.
+/// Adding a document preserves earlier relationships and occurrences in that file.
+/// Later artifacts replace labels by symbol and roles by symbol, path and range.
+///
 /// Call [`ScipOverlay::finish`] even after a failed [`ScipOverlay::add`]. Dropping the
 /// overlay without finishing discards the original data as well as accepted additions.
 #[must_use = "the repository has no precise data until `finish` is called"]

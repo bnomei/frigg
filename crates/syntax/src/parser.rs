@@ -1,4 +1,5 @@
-//! Table-driven LR parsing (`parser.c`) with parallel stack versions for ambiguity and recovery.
+//! Table-driven LR parsing and error recovery (`parser.c`). The parser explores
+//! competing stack versions and keeps one tree, preferring lower recovery cost.
 
 use std::cmp::Ordering;
 
@@ -194,6 +195,7 @@ impl Parser {
         self
     }
 
+    /// Use this grammar to compile queries for the parser's trees.
     #[must_use]
     pub fn language(&self) -> Language {
         self.language
@@ -422,8 +424,8 @@ impl Parse<'_> {
         })
     }
 
-    /// Sorts the versions, merges and removes some, and starts the recovery of a version that has no
-    /// valid lookahead. Returns the lowest cost of a version that is not in an error.
+    /// Merges compatible stack versions, prunes alternatives and resumes a paused
+    /// version for recovery if needed. Returns the best cost outside error recovery.
     fn condense_stack(&mut self) -> u32 {
         if self.stack.version_count() == 1 && self.stack.is_active(0) && self.finished.is_none() {
             // Even without comparisons, the stack must record the minimum node count.
@@ -540,7 +542,8 @@ impl Parse<'_> {
         (is_same || is_reusable).then_some((token, entry))
     }
 
-    /// Reads the token after `version`. Returns [`NodeId::NONE`] if the state allows no lookahead.
+    /// Tries the external scanner before the table lexer at the same byte offset.
+    /// Returns [`NodeId::NONE`] if the state allows no lookahead.
     fn lex(&mut self, version: usize, state: StateId) -> NodeId {
         let mode = lex_mode(self.language, state);
         if mode.lex_state == NO_LOOKAHEAD {
@@ -571,7 +574,8 @@ impl Parse<'_> {
         }
     }
 
-    /// Creates a token that the grammar's lexer found. A word can be a keyword.
+    /// Reclassifies a word only if the keyword spans the whole token and is
+    /// accepted or reserved in this parse state.
     #[inline]
     fn finish_token(
         &mut self,
@@ -602,7 +606,7 @@ impl Parse<'_> {
             .push_token(symbol, flags, (start as u32, end as u32), 0)
     }
 
-    /// Runs the external scanner at `position`.
+    /// Restores the stack version's scanner state and saves any change with the token.
     fn scan(
         &mut self,
         version: usize,
@@ -1215,7 +1219,7 @@ impl Parse<'_> {
         self.recover(version, self.lookahead);
     }
 
-    /// Tries to go on with one more token before the lookahead, in a new version.
+    /// Tries a zero-width token on a copy of the stack so the original can still skip input.
     fn insert_missing_token(&mut self, version: usize, lookahead: Symbol, position: u32) -> bool {
         let state = self.stack.state(version);
         let mut tokens = std::mem::take(&mut self.scratch.tokens);

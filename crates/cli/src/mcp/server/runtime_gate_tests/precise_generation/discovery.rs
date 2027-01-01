@@ -1,3 +1,5 @@
+//! Filesystem boundaries for SCIP artifact discovery, symbol sources, and `precise.json`.
+
 use super::*;
 
 #[test]
@@ -106,6 +108,7 @@ fn precise_config_is_read_only_from_a_regular_file_of_limited_size() {
     fs::create_dir_all(workspace_root.join(".frigg")).expect("failed to create state directory");
     std::os::unix::fs::symlink(&target, &config).expect("failed to link the config");
     let disables_rust = || {
+        // Opening the FIFO below for reading would block forever without a writer.
         let (sender, receiver) = std::sync::mpsc::channel();
         let root = workspace_root.clone();
         std::thread::spawn(move || {

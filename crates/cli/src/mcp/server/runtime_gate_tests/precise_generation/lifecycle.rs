@@ -1,3 +1,5 @@
+//! Ownership of pending edits across precise generation tasks, retries, and workspace detach.
+
 use super::*;
 
 #[test]
@@ -499,6 +501,7 @@ printf '%s' "fake-scip-rust"
 
         let server_for_thread = server.clone();
         let workspace_for_thread = workspace.clone();
+        // Force the active task to finish before the competing request can queue its edits.
         let mut pending_guard = server
             .runtime_state
             .precise_generation_pending_dirty_paths

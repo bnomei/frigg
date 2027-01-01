@@ -25,7 +25,8 @@ use super::semantic::build_semantic_refresh_plan;
 use super::store::ManifestStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Changed-only indexing can still require a full semantic rebuild.
+/// Controls manifest hashing, not the scope of the walk. Changed-only indexing
+/// can reuse file digests and still require a full semantic rebuild.
 pub enum IndexMode {
     Full,
     ChangedOnly,
@@ -48,23 +49,29 @@ pub struct IndexSummary {
     pub snapshot_id: String,
     pub previous_snapshot_id: Option<String>,
     pub snapshot_plan: String,
+    /// Entries in this run's manifest, including reused digests.
     pub files_scanned: usize,
+    /// All entries in full mode; additions and modifications in changed-only mode.
     pub files_changed: usize,
     pub files_deleted: usize,
     /// Full snapshot, not just the files read during this run.
     pub files: Arc<Vec<FileDigest>>,
+    /// Repository-relative additions and modifications from the manifest diff.
+    /// A full run without prior entries can report changes but leave this list empty.
     pub changed_paths: Vec<String>,
     pub deleted_paths: Vec<String>,
     pub semantic_refresh_mode: SemanticRefreshMode,
     pub semantic_provider: Option<String>,
     pub semantic_model: Option<String>,
+    /// Files planned for semantic processing, not chunks or provider requests.
     pub semantic_records: usize,
     pub diagnostics: IndexDiagnostics,
     pub duration_ms: u128,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Snapshot identity and rollback policy for this refresh.
+/// Manifest write and rollback policy. `ReuseExisting` still allows projection
+/// repair and embedding refreshes. `PersistNew` can write a previously retained id.
 pub enum ManifestSnapshotPlan {
     ReuseExisting {
         snapshot_id: String,

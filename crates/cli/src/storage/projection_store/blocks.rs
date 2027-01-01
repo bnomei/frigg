@@ -517,8 +517,9 @@ impl Storage {
         self.load_projection_rows(repository_id, snapshot_id)
     }
 
-    /// Reuses decoded blocks from `earlier` by hash. For each new block, `decode`
-    /// returns the stored row count separately from the transformed rows.
+    /// Reuses blocks from `earlier` by hash without rereading their bytes. Supply
+    /// rows from the same family and decoder, since the hash covers only stored bytes.
+    /// For new blocks, `decode` returns the stored count separately from transformed rows.
     /// A missing head or a version, hash or row-count mismatch returns `None`.
     pub(crate) fn load_projection_family<R: ProjectionRow, T: Send + Sync>(
         &self,

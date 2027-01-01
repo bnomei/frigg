@@ -5,6 +5,8 @@ use crate::mcp::types::{NextActionRole, NextActionTarget, canonical_next_action}
 
 pub(in crate::mcp::server) const KOTLIN_DELEGATE_CHECK: &str = "kotlin-delegate-properties";
 
+/// Where to check an unresolved Kotlin name. `GeneratedClass` and `GeneratedKey`
+/// suggest searches from an import without identifying a particular generator input.
 pub(in crate::mcp::server) enum GradleInput {
     Catalog { path: &'static str, key: String },
     BuildConfig { script: String },
@@ -15,6 +17,8 @@ pub(in crate::mcp::server) enum GradleInput {
 }
 
 impl FriggMcpServer {
+    /// Read a repository file for recovery only if its complete UTF-8 contents fit
+    /// the file budget. An oversized or unreadable input supplies no evidence.
     pub(in crate::mcp::server) fn generated_name_input(
         root: &Path,
         path: impl AsRef<Path>,

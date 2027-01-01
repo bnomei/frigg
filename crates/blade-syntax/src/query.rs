@@ -1,3 +1,6 @@
+//! Structural search over Blade node spans. Patterns match sibling sequences;
+//! text predicates read the captured ranges from the original template.
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{ANONYMOUS_KINDS, NAMED_KINDS, Tree};
@@ -159,6 +162,9 @@ impl Query {
     /// Matches `tree` against the exact `source` it was parsed from. Deduplicates capture
     /// lists per pattern and drops subsumed matches for greedy quantifiers. If any pattern
     /// exceeds its work budget, the whole query fails rather than returning partial results.
+    ///
+    /// # Panics
+    /// A text predicate can panic if a captured byte range is not a valid slice of `source`.
     pub fn matches(&self, tree: &Tree, source: &str) -> Result<Vec<Captures>, String> {
         let mut found = Vec::new();
         for pattern in &self.patterns {

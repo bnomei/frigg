@@ -1,5 +1,5 @@
-//! Per-file Nim scope, candidate lookup and type inference for [`crate::code`]
-//! and [`crate::overloads`].
+//! Combines Nim lexical scopes with project declarations for name lookup and type inference.
+//! Template and generic instantiation can expose candidates beyond the declaration site.
 
 use std::cell::OnceCell;
 use std::ops::Deref;
@@ -518,7 +518,6 @@ impl<'a, 'p> Engine<'a, 'p> {
                     _ => continue,
                 }
             }
-            // Exclude mutually exclusive `when` branches.
             if !entry.branches.is_empty()
                 && budget.spend(self.branches.len())
                 && excludes(&entry.branches, &self.branches)
@@ -690,7 +689,8 @@ impl<'a, 'p> Engine<'a, 'p> {
         self.mention(node, mention);
     }
 
-    /// `Some(None)` distinguishes an external module from a missing binding.
+    /// `Some(None)` marks a module qualifier with no unique indexed target
+    /// (external or ambiguous). `None` leaves the name available for value lookup.
     pub(crate) fn module(&self, name: Name) -> Option<Option<ModuleAnswer>> {
         match self.ask(Question::Module {
             file: self.path,

@@ -1,3 +1,5 @@
+//! Selection between `scip-java` for Gradle Kotlin projects and the built-in JVM resolver.
+
 use super::*;
 
 #[test]
@@ -132,6 +134,7 @@ fn java_without_kotlin_uses_frigg_even_with_scip_java_installed() {
     let run = with_fake_precise_generator_path(&root, || {
         generate_for_command_line(&server, &workspace.repository_id, &[])
     });
+    // The shared JVM resolver reports the `kotlin` generator ID even for Java-only sources.
     assert_eq!(run.generators.len(), 1);
     assert_eq!(run.generators[0].generator_id, "kotlin");
     assert!(root.join(".frigg/jvm/index.scip").is_file());

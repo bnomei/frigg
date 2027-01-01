@@ -6,8 +6,10 @@ use crate::syntax::{Kind, NodeExt, parse};
 use crate::templates::values;
 use crate::types::class_name;
 
-/// Byte offsets of the leaf name literals defining `wanted`, including nested named groups.
-/// URI prefixes do not contribute to the route name. A dynamic name hides its whole group.
+/// Find `Route` chains defining the full route name `wanted` in a PHP file or snippet.
+/// Literal `name` and `as` group prefixes contribute to the name, not URI prefixes.
+/// A dynamic group name excludes its nested routes. Each byte offset points just
+/// inside the opening quote of the leaf name in `source`.
 pub fn route_definition_offsets(source: &str, wanted: &str) -> Vec<usize> {
     if !source.contains("name") {
         return Vec::new();

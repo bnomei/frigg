@@ -1147,7 +1147,8 @@ fn hybrid_search_names_three_related_files_and_prefers_exact_words() -> FriggRes
         .iter()
         .filter(|id| id.starts_with("overlay:path_relation:"))
         .collect::<Vec<_>>();
-    // Only the last contributing test has an exact query term.
+    // The last test wins a slot on the exact term `zone`. Its exact and shared IDs
+    // count as one of the three named relations.
     assert_eq!(
         relation_ids,
         [

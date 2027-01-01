@@ -1,4 +1,6 @@
 //! Emits Python definitions, base relationships and references from full scope programs.
+//! An open occurrence may refer to the project but has no reliable target. An outside
+//! occurrence rules out project definitions without identifying an external symbol.
 
 use std::ops::Range;
 
@@ -303,7 +305,8 @@ impl Resolver<'_, '_, '_> {
             return;
         }
         let text = &self.text[range.clone()];
-        // Private names may be indexed under their class-mangled spelling.
+        // A project namespace package has no defining file and thus no symbol key.
+        // The declaration index can rule out names unless class mangling hides the spelling.
         let is_private = text.starts_with("__") && !text.ends_with("__");
         let is_declared = || is_private || self.view.declares(Name::of(text), link.is_keyword);
         match (link.is_open || is_ours) && is_declared() {

@@ -1,5 +1,6 @@
-//! Rust grammar access and depth-limited parsing. Cache the mapping from grammar
-//! kind IDs to resolver enums rather than comparing strings per node.
+//! Depth-limited parsing and grammar access for Rust and derived dialects.
+//! Deep subtrees become placeholders at the same byte offsets. Their identifiers
+//! remain possible declarations and open references in source files.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -219,6 +220,7 @@ fields! {
     Value = "value",
 }
 
+/// Cache Rust's kind IDs to avoid comparing grammar names at every node.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {

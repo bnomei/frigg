@@ -1,3 +1,6 @@
+//! Roc name resolution across modules and local scopes. Legacy syntax cases
+//! check which references survive parser errors and which must stay open.
+
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -6267,7 +6270,7 @@ main! = |_| {
     );
 }
 
-/// Distinct field, tag and method names disambiguate the two types.
+/// `Dog` and `Cat` share member names, so resolving `call` requires the receiver type.
 const PETS: &str = r#"Dog := { name : Str }.{
     new : {} -> Dog
     new = |_| Dog.{ name: "dog" }

@@ -1251,6 +1251,8 @@ impl Project {
             }
             None => (Exported::Nothing, 1),
         };
+        // A sibling stub can supply dynamic names, but a miss in the stub
+        // cannot rule out a star import in the implementation.
         if !matches!(starred, Exported::Found(_))
             && let Some(stub) = self.modules.stub(module)
         {
@@ -1261,6 +1263,7 @@ impl Project {
             }
         }
         let other = match (starred, inner) {
+            // A conditional re-export and a submodule compete for the same package name.
             (Exported::Maybe(_), Some(_)) => Exported::Open,
             (Exported::Found(binding) | Exported::Maybe(binding), _) => found(binding),
             (_, None) => starred,

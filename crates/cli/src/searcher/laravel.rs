@@ -1,7 +1,6 @@
-//! Laravel-specific path predicates for hybrid path-witness recall.
-//!
-//! Recognizes routes, providers, Livewire, Blade, jobs, and middleware surfaces so intent-driven
-//! witness rules can target PHP UI and runtime artifacts precisely.
+//! Identify Laravel routes, providers, jobs, middleware and UI witnesses by path.
+//! Diversification scores Blade views, Blade components, Livewire views and their PHP
+//! components separately so a component query can favor a different mix of files.
 
 use std::path::Path;
 

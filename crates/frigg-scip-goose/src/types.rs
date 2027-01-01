@@ -79,11 +79,13 @@ written! {
     }
 }
 
-/// Overload match quality for one argument. Lower ranks win.
+/// Range of possible overload ranks for an argument or a whole call. Lower
+/// ranks win. An unknown argument may still allow an exact match without
+/// guaranteeing that the signature fits at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fit {
     pub best: u8,
-    /// `None` if the argument could fail to match.
+    /// `None` if the match could fail.
     pub worst: Option<u8>,
 }
 

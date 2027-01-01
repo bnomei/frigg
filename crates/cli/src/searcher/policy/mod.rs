@@ -34,7 +34,7 @@ pub(super) fn hybrid_path_quality_multiplier_with_intent(
     rules::path_quality::score(&ctx)
 }
 
-/// Path-witness recall score when facts pass eligibility; `None` when the path is ineligible.
+/// Return a positive recall score, or `None` if the path fails eligibility or scores zero or less.
 pub(super) fn hybrid_path_witness_recall_score_from_context(ctx: &PathWitnessFacts) -> Option<f32> {
     rules::path_witness::score(ctx)
 }
@@ -45,7 +45,8 @@ pub(super) fn selection_score_with_every_rule(ctx: &SelectionFacts) -> f32 {
     rules::selection::evaluate(ctx, false).score
 }
 
-/// Run post-selection guardrails on the final match list up to `limit`.
+/// Repair gaps in witness coverage using the grouped pool and raw witness hits.
+/// Empty selections stay empty. `limit` bounds insertions without truncating the input.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_post_selection_guardrails(
     matches: Vec<super::HybridRankedEvidence>,
@@ -69,6 +70,7 @@ pub(super) fn apply_post_selection_guardrails(
     post_selection::apply(matches, &ctx)
 }
 
+/// Run the same guardrails with a repair trace, present even when no repairs were recorded.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_post_selection_guardrails_with_trace(
     matches: Vec<super::HybridRankedEvidence>,

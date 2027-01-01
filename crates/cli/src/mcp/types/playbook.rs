@@ -1,4 +1,6 @@
 //! MCP wire types and deep-search harness conversions for playbooks, traces, and citations.
+//! Step arguments enter as JSON values. Trace conversions preserve `params_json` and
+//! `response_json` as strings because replay compares the recorded strings verbatim.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -1,3 +1,5 @@
+//! TypeScript and TSX call ownership across callbacks, object properties, and overloads.
+
 use super::*;
 
 #[test]

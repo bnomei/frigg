@@ -1,4 +1,6 @@
-//! Per-file dependency tracking and shared answer fingerprints.
+//! Track the project lookups that determine whether a file's document is reusable.
+//! Each view caches answers, including misses, for one file. Workers share question
+//! IDs, costs and fingerprints, not the answers themselves.
 
 use std::cell::RefCell;
 
@@ -87,9 +89,11 @@ impl<'p, L: Language> View<'p, L> {
         }
     }
 
-    /// Caches hits and misses for this file. Even a cache hit costs one step.
+    /// Records a dependency even when the lookup misses. Each call costs one step;
+    /// the first call per question in this file also pays for answer work and size.
+    ///
     /// `None` means a miss unless `self.budget().is_spent()`: a work or answer-size
-    /// cutoff exhausts the file budget and forces subsequent references open.
+    /// cutoff forces subsequent references open and prevents reuse of this document.
     pub fn ask(&self, question: L::Question) -> Option<L::Answer<'p>> {
         if !self.budget.spend(1) {
             return None;

@@ -1,4 +1,5 @@
-//! A [`Table`] reads an array directly from a grammar's table blob.
+//! In-place access to fixed-width records in `tables.bin`. [`Table`] decodes
+//! individual records on demand; [`LargeStates`] indexes sparse parse rows by bitmap rank.
 
 use std::fmt;
 use std::ops::RangeBounds;
@@ -248,7 +249,8 @@ pub struct LargeStates {
 }
 
 impl LargeStates {
-    /// Returns the value of `symbol` in large state `state` or 0 if absent.
+    /// Returns the parse entry or 0 for an absent symbol. Both indices must be
+    /// in range: a symbol beyond this row can index the next state's bitmap.
     #[inline(always)]
     pub fn get(self, state: usize, symbol: usize) -> u16 {
         let word = self.words.get(state * self.words_per_state + symbol / 64);

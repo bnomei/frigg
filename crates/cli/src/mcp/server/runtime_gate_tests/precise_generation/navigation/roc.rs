@@ -1,3 +1,6 @@
+//! Roc navigation for calls implicit in operators, pipelines, and record builders,
+//! and for bindings that share a source location with a record field.
+
 use super::*;
 
 mod legacy;

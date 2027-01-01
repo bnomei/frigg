@@ -885,9 +885,10 @@ impl FriggMcpServer {
             .current(path, &relative_path, &source, &hash)
     }
 
-    /// Waiters can share a build whose manifest was read after they arrived. Once an update
-    /// starts, it can populate the cache even if the initiating request times out. Incomplete
-    /// corpora seed the next update rather than serving as complete cache hits.
+    /// Build the corpus for an already scoped root. The public id keys the cache;
+    /// the runtime id selects stored facts. Updates can populate the cache after timeout.
+    /// Waiters can share a build whose manifest was read after they arrived, even if it
+    /// is incomplete. Incomplete corpora seed later updates but never count as cache hits.
     pub(super) fn collect_repository_symbol_corpus(
         &self,
         repository_id: String,

@@ -118,6 +118,8 @@ pub(crate) fn php_name_resolution_context_from_root(
     context
 }
 
+/// A braced namespace has its own imports. Aliases in sibling blocks must not
+/// affect canonical names inside this one.
 pub(crate) fn php_name_resolution_context_for_namespace_node(
     source: &str,
     namespace_node: Node<'_>,
@@ -304,6 +306,8 @@ pub(crate) fn resolve_php_declaration_relation_indices(
     Some((source_symbol_index, target_symbol_index))
 }
 
+/// Filters by relation kind and spelling only. A match still needs endpoint
+/// resolution to rule out ambiguous declarations.
 pub(crate) fn php_relation_targets_symbol_name(
     relation: &PhpDeclarationRelation,
     target_symbol: &SymbolDefinition,

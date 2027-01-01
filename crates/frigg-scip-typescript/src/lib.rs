@@ -1,6 +1,10 @@
 //! Resolves TypeScript and TSX references from repository sources and bundled declarations,
 //! without running `tsc`.
 //!
+//! An *open* reference records a possible project use without choosing a target.
+//! An *outside* reference rules out a project target. An external call can still
+//! return a project value, so its members need not be outside.
+//!
 //! # Consumer coverage limits
 //!
 //! The resolver scans JavaScript, JSX, Vue, Svelte, Astro, MDX and Angular HTML templates
@@ -41,7 +45,9 @@ use frigg_scip::{Budget, Language, Name, Role, Source, Symbols, View, Writer};
 use crate::facts::Facts;
 use crate::project::{Answer, Project, Question};
 
-/// TypeScript and TSX resolver with conservative tracking of non-TypeScript consumers.
+/// Indexes `.ts`, `.tsx`, `.mts` and `.cts` files as one SCIP project.
+/// Manifests guide resolution without producing documents. Non-TypeScript
+/// consumers report possible uses but contribute no declarations.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TypeScript;
 
@@ -90,6 +96,8 @@ impl Language for TypeScript {
             return Some(Facts::Manifest(text.into()));
         }
         let Some(file) = lower::read_file(path, text) else {
+            // Retain possible declarations by spelling. Without facts the project
+            // would have to assume this file could declare any name.
             let words = syntax::words(text, 0..text.len()).into_iter();
             let words = words.map(|word| Name::of(&text[word]));
             let mut words = words.collect::<Vec<_>>();

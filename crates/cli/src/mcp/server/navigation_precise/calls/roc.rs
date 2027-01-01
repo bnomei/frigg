@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use super::{PreciseRange, call_name_range};
 
-/// The parser retained only a delimiter on the same line as the recovered name.
+/// Convert a recovered name's byte span to one-based line columns using a
+/// surviving delimiter on the same line.
 pub(super) fn roc_callee_range(
     anchor: frigg_syntax::Node<'_>,
     span: std::ops::Range<usize>,
@@ -15,7 +16,8 @@ pub(super) fn roc_callee_range(
     range
 }
 
-/// Recovery splits `pattern -> Pages.render { post, }` just before the argument.
+/// Recover legacy Roc calls and track uncertain heads separately from callees.
+/// Recovery can split `pattern -> Pages.render { post, }` just before the argument.
 /// Require an expression head: in `pass Pages.render data` the same adjacency
 /// does not establish that `render` is called. An arrow alone supplies no argument.
 pub(super) fn collect_legacy_roc_calls(
@@ -468,6 +470,8 @@ pub(super) fn collect_legacy_roc_calls(
     }
 }
 
+/// Identify a record builder or parenthesized callee without treating arguments
+/// as callees: `(f)(x)` invokes `f`, whereas `g(f)(x)` invokes the result of `g`.
 pub(super) fn roc_indirect_callee(node: frigg_syntax::Node<'_>) -> Option<frigg_syntax::Node<'_>> {
     let mut callee = match node.kind() {
         "record_expr" => node.child_by_field_name("builder")?,

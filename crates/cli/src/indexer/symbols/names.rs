@@ -23,7 +23,8 @@ impl Names for [Option<Box<str>>] {
     }
 }
 
-/// Finds positions in a list that is in [`name_order`].
+/// Binary search over a separate slice of positions sorted by [`name_order`].
+/// The underlying symbol or full-name list keeps its original order.
 pub(crate) struct NameLookup<'a, N: ?Sized> {
     names: &'a N,
     positions: &'a [usize],

@@ -68,6 +68,8 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         return Ok(SearchHybridExecutionOutput::default());
     }
 
+    // Lexical scans spend their budget on occurrences, not files. Widen the working
+    // window for broad queries without shrinking an already larger seed budget.
     let lexical_limit = if wants_path_witness_recall {
         if prefer_graph_over_path_witness {
             query.limit.saturating_add(2).max(8)
@@ -420,6 +422,8 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     } else {
         &named_matches
     };
+    // A witness can seed both a text span and a separately scored path anchor.
+    // Keep those synthetic text spans out of the lexical channel's reported hits.
     let merged_ranking_matches = merged_ranking_matches_with_witness(
         ranking_text_matches,
         &witness_output.matches,

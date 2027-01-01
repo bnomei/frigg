@@ -1,7 +1,6 @@
-//! Lexical and path-witness channel hit construction.
-//!
-//! Converts `TextMatch` rows into weighted `EvidenceHit` candidates for the ranker, including
-//! excerpt alignment multipliers, path-quality scaling, and path-witness anchor selection.
+//! Score text spans and path witnesses before channel normalization. Text scores combine
+//! frequency within the retained rows, path quality and excerpt alignment. Only path
+//! witnesses can use a precomputed recall score in place of those factors.
 
 use crate::domain::model::TextMatch;
 use crate::domain::{EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, EvidenceHit};
@@ -398,6 +397,8 @@ pub(super) fn hybrid_path_witness_recall_score_for_projection(
     hybrid_path_witness_recall_score_from_context(&ctx)
 }
 
+/// Deduplicate the retained window by location and excerpt, preferring the base row.
+/// Counts are additive, so they are exact only for disjoint, fully counted scans.
 pub(super) fn merge_hybrid_lexical_search_output(
     base: &mut SearchExecutionOutput,
     supplement: SearchExecutionOutput,

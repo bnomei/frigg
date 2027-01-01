@@ -1,6 +1,7 @@
 #![allow(clippy::panic)]
 
-//! Hybrid retrieval and path witnesses in PHP repositories and Laravel applications.
+//! PHP and Laravel hybrid ranking with semantic search disabled.
+//! Each witness group requires at least one of its paths in the top results, in any order.
 
 use std::fs;
 use std::path::{Path, PathBuf};

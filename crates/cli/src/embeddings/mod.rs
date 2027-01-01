@@ -53,6 +53,7 @@ pub struct EmbeddingProviderLimits {
 /// Exponential backoff for retryable provider and transport failures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryPolicy {
+    /// Additional attempts after the initial request, shared across both failure types.
     pub max_retries: usize,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -179,6 +180,7 @@ pub struct EmbeddingResponse {
     pub usage: Option<EmbeddingUsage>,
 }
 
+/// Whether the same request can be retried, independent of the remaining retry budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Retryability {

@@ -1,6 +1,5 @@
-//! Path-quality predicates over intent flags and candidate surface classification.
-
 #![allow(dead_code)]
+//! Path-quality predicates over intent flags and candidate surface classification.
 
 use super::super::dsl::PredicateLeaf;
 use super::super::facts::PathQualityFacts;

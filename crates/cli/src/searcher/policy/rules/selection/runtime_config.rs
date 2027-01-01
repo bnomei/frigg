@@ -1,4 +1,5 @@
-//! Selection rules for runtime-config artifacts, repo-root configs, and TypeScript indexes.
+//! Once a root config is selected, server and CLI entrypoints and TypeScript module
+//! indexes gain extra weight until the first runtime pick.
 
 use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;

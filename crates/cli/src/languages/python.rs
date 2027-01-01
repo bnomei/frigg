@@ -1,5 +1,5 @@
-//! Python outlines include module and class bindings, instance fields and local classes,
-//! but omit function-local helpers and type aliases.
+//! Python outlines include bindings and type aliases at module and class scope,
+//! plus instance fields and local classes. Nested helper functions are omitted.
 
 use std::path::Path;
 

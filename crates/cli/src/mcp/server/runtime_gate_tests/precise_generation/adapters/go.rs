@@ -1,3 +1,6 @@
+//! The `scip-go` fixture prints progress even in quiet mode. Only the file named by `-o`
+//! contains the index.
+
 use super::*;
 
 #[test]

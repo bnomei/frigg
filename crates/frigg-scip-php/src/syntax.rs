@@ -244,7 +244,7 @@ impl<'t> NodeExt<'t> for Node<'t> {
     }
 }
 
-/// Return `None` if the parser gives up rather than exposing an incomplete parse as a tree.
+/// Keep recoverable syntax errors for open-name lookup, but reject an abandoned parse.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
     thread_local! {
         static PARSER: RefCell<Parser> = RefCell::new(Parser::new(LANGUAGE.into()));

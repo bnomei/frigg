@@ -1,4 +1,6 @@
-//! Emit Go definitions, interface implementations, references and open occurrences.
+//! Pairs a full Go parse with stored declaration keys to emit SCIP definitions,
+//! interface implementations and references. Nonblank identifiers skipped during
+//! recovery or resolution still get open occurrences at their token ranges.
 
 use std::collections::BTreeMap;
 use std::ops::Range;

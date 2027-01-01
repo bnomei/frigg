@@ -1,4 +1,5 @@
 //! Cold and warm `read_file` window latency and warm `explore` probes.
+//! Cold reads use a fresh workspace and MCP session, not a flushed OS page cache.
 
 #[path = "common/mod.rs"]
 mod support;

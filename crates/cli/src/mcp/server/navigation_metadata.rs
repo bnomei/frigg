@@ -1,4 +1,6 @@
-//! Navigation response metadata, structural follow-up hints, and compact target selection notes.
+//! Explain target selection, precision and availability in MCP navigation responses.
+//! Structural follow-ups and heuristic implementation matches draw on repository source
+//! even when the SCIP graph has no corresponding relationship.
 
 use super::*;
 use crate::graph::PreciseSymbolRecord;
@@ -12,6 +14,8 @@ use crate::mcp::types::{NavigationResolutionSource, ResultUnit};
 const PRECISE_DATA_IS_BEING_WRITTEN: &str = "precise_data_is_being_written";
 
 impl FriggMcpServer {
+    /// Suggest structural searches at a source location. Cache failed reads and parses
+    /// alongside successful ones so repeated anchors in a file incur only one attempt.
     pub(in crate::mcp::server) fn generated_follow_up_structural_for_anchor(
         root: &Path,
         repository_id: &str,
@@ -100,6 +104,7 @@ impl FriggMcpServer {
         }
     }
 
+    /// Use the row's caller or callee anchor rather than the separate `call_*` range.
     pub(in crate::mcp::server) fn populate_call_hierarchy_match_follow_up_structural(
         root: &Path,
         matches: &mut [CallHierarchyMatch],
@@ -117,6 +122,7 @@ impl FriggMcpServer {
         }
     }
 
+    /// Keep the structured metadata and its JSON note in sync. Panics on non-object input.
     pub(in crate::mcp::server) fn metadata_note_pair(
         metadata: Value,
     ) -> (Option<crate::mcp::types::MetadataObject>, Option<String>) {
@@ -138,6 +144,8 @@ impl FriggMcpServer {
         metadata
     }
 
+    /// Preserve the occurrence range, not the span of the full invocation. Distinct
+    /// call sites can link the same caller and callee.
     #[allow(clippy::type_complexity)]
     pub(in crate::mcp::server) fn precise_call_site_fields(
         root: &Path,
@@ -426,6 +434,8 @@ impl FriggMcpServer {
         "precise_unavailable"
     }
 
+    /// Report whether the hierarchy can answer, separately from completeness.
+    /// With full coverage, even an empty result is available.
     pub(in crate::mcp::server) fn call_hierarchy_availability(
         coverage_mode: PreciseCoverageMode,
         stats: &PreciseIngestStats,
@@ -477,6 +487,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Measure artifact ingestion only. Full coverage here does not establish that
+    /// a particular file was indexed or that all occurrences resolved.
     pub(in crate::mcp::server) fn precise_coverage_mode(
         stats: &PreciseIngestStats,
     ) -> PreciseCoverageMode {
@@ -588,6 +600,8 @@ impl FriggMcpServer {
             .collect::<Vec<_>>()
     }
 
+    /// Infer implementations from language-specific declarations. A SCIP receiver
+    /// can rule out a Rust namesake without making the remaining matches precise.
     pub(in crate::mcp::server) fn heuristic_implementation_matches_from_symbols(
         target_symbol: &SymbolDefinition,
         target_corpus: &RepositorySymbolCorpus,

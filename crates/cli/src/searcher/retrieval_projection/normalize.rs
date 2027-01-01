@@ -88,6 +88,8 @@ pub(super) fn set_surface_terms(
     row.exact_terms.shrink_to_fit();
 }
 
+/// Path, AST and SCIP anchors compete for the same per-file slots. Assign zero-based
+/// ranks after merging, with earlier lines winning equal scores.
 pub(crate) fn normalize_path_anchor_sketch_projection_records(
     rows: &mut Vec<PathAnchorSketchProjection>,
 ) {

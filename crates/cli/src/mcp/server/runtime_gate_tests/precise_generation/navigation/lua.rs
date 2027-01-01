@@ -1,3 +1,5 @@
+//! Lua call resolution through local bindings, module exports, and `__call` metamethods.
+
 use super::*;
 
 #[test]
@@ -205,6 +207,7 @@ return { resolve = lookup }
 
 #[test]
 fn lua_reexported_calls_are_candidates_when_a_global_writer_may_be_missing() {
+    // An oversized source leaves open the possibility of another assignment to `Tools`.
     let ignored = "-".repeat(crate::settings::DEFAULT_MAX_FILE_BYTES + 1);
     let callable = "local M = {}\nsetmetatable(M, { __call = function() end })\nreturn M";
     let files = [

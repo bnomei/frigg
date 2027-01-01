@@ -828,8 +828,7 @@ impl<'p> Engine<'_, 'p> {
         let around = std::mem::take(&mut self.found_items);
         let lent = std::mem::take(&mut self.lent);
         self.open_scope();
-        // Bind temporary names here, not in the caller. Blind arguments can
-        // still override them with an open binding below.
+        // Blind arguments get open bindings that shadow injections not visible at every use.
         if self.budget().spend(8 * lent.len()) {
             for decl in &lent {
                 self.bind(decl.name, Binding::Decl(decl.clone()));
@@ -848,7 +847,6 @@ impl<'p> Engine<'_, 'p> {
             self.hide(&declared);
         }
         let found = std::mem::replace(&mut self.found_items, around);
-        // Rebind module declarations through each enclosing block.
         if !self.budget().spend(16 * found.len()) {
             return ty;
         }
@@ -1093,8 +1091,8 @@ impl<'p> Engine<'_, 'p> {
         });
         let mut arguments = arguments.by_ref().collect::<Vec<_>>();
         let routines = candidates.all.iter().filter_map(|(_, decl)| decl.routine());
-        // Count untyped matches per argument. Keep just one parameter mapping
-        // to bound memory across nested calls.
+        // Only a unique candidate supplies expected types. Retaining one parameter
+        // mapping bounds memory across nested calls.
         let (mut taking, mut untyped, mut last) = (0, vec![0; arguments.len()], None);
         for routine in routines {
             if !self.budget().spend(cost(routine, &arguments)) {
@@ -1120,7 +1118,6 @@ impl<'p> Engine<'_, 'p> {
             if untyped[number] > 0 && untyped[number] == taking {
                 continue;
             }
-            // A unique candidate supplies the expected parameter type.
             let expected = only.as_ref().map_or(Ty::Unknown, |(routine, places)| {
                 let ty = &routine.parameters[places[number]].ty;
                 wanted(ty).plain().with(&[], self.budget())
@@ -1155,8 +1152,7 @@ impl<'p> Engine<'_, 'p> {
                 {
                     return (Selection::One(chosen, false), arguments);
                 }
-                // A spliced receiver alone does not establish a dot call.
-                // Require type evidence from another argument as well.
+                // If a spliced receiver's type is unknown, another argument must match exactly.
                 if has_receiver
                     && self.quote_node.is_some()
                     && let Some(receiver) = given.first()
@@ -2458,7 +2454,7 @@ impl<'p> Engine<'_, 'p> {
                 let ty = self.value(operand, UNKNOWN);
                 return match (ty, number(node.text(self.text))) {
                     (Ty::Number(number), _) => Ty::Number(-number),
-                    // `-2147483648` fits `int` although the number without the sign does not.
+                    // `2147483648` defaults to `int64`, but `-2147483648` defaults to `int`.
                     (_, Some(number)) if i32::try_from(number).is_ok() => Ty::Number(number),
                     (ty, _) => ty,
                 };

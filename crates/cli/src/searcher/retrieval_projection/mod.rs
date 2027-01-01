@@ -1,7 +1,5 @@
-//! Retrieval projection assembly for manifest-driven hybrid search heuristics.
-//!
-//! Builds snapshot-scoped projection families (path witness, relations, surface terms, anchor
-//! sketches, subtree coverage) from path heuristics, AST evidence, and optional SCIP inputs.
+//! Build versioned search projections for a manifest snapshot. Path and AST evidence
+//! supply terms, anchors and relations; optional SCIP data augments anchors and relations.
 
 use std::collections::BTreeSet;
 
@@ -29,6 +27,8 @@ pub(crate) const SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION: i64 = 1;
 pub(crate) const PATH_SURFACE_TERM_PROJECTION_HEURISTIC_VERSION: i64 = 2;
 pub(crate) const PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION: i64 = 2;
 
+/// Family versions used to select a searchable snapshot and a reusable indexing base.
+/// Their order also contributes to the portable cache fingerprint.
 pub(crate) fn required_retrieval_projection_versions() -> [(&'static str, i64); 7] {
     [
         (
@@ -62,7 +62,7 @@ pub(crate) fn required_retrieval_projection_versions() -> [(&'static str, i64); 
     ]
 }
 
-/// Files whose relations are built.
+/// Restrict outgoing relations, not the set of files eligible as targets.
 #[derive(Clone, Copy)]
 pub(crate) enum Sources<'a> {
     All,

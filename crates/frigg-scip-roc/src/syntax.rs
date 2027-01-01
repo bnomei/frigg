@@ -1,4 +1,5 @@
-//! Roc syntax-tree access by numeric grammar kind.
+//! Parses Roc source and maps numeric grammar symbols to the node kinds used
+//! by declaration extraction, legacy syntax recovery and name resolution.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -219,6 +220,7 @@ impl<'t> NodeExt<'t> for Node<'t> {
     }
 }
 
+/// Keeps trees with recoverable syntax errors, but rejects a parser cutoff.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
     thread_local! {
         static PARSER: RefCell<Parser> = RefCell::new(Parser::new(LANGUAGE.into()));

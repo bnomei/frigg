@@ -1,5 +1,5 @@
-//! PHP declaration, type, target and literal evidence for heuristic graph edges
-//! when precise SCIP coverage is absent.
+//! PHP source evidence for heuristic navigation. Extraction records names and
+//! their owners within one file; resolving graph edges requires the symbol corpus.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -27,6 +27,8 @@ pub(crate) enum PhpTypeEvidenceKind {
     Catch,
 }
 
+/// A class-like name from a type annotation. A union or intersection can contribute
+/// several distinct names for the same owner.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PhpTypeEvidence {
     pub(crate) owner_symbol_id: Option<StableSymbolId>,
@@ -43,6 +45,8 @@ pub(crate) enum PhpTargetEvidenceKind {
     CallableLiteral,
 }
 
+/// A canonical class-like name before checking whether the target exists. Callable
+/// arrays such as `[Listener::class, 'handle']` keep the member name separately.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PhpTargetEvidence {
     pub(crate) owner_symbol_id: Option<StableSymbolId>,
@@ -52,6 +56,7 @@ pub(crate) struct PhpTargetEvidence {
     pub(crate) line: usize,
 }
 
+/// Distinct keys from one array or named arguments from one argument list, not their values.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PhpLiteralEvidence {
     pub(crate) owner_symbol_id: Option<StableSymbolId>,
@@ -98,7 +103,8 @@ pub(crate) fn extract_source_evidence_from_source(
     ))
 }
 
-/// Reuses a PHP tree parsed from `source` to avoid a second parse during indexing.
+/// Reuses the PHP tree and symbols from the same source bytes. Declaration lookup
+/// matches kind, name and both byte offsets to recover the indexed owner id.
 pub(crate) fn extract_source_evidence_from_tree(
     source: &str,
     tree: &Tree,
@@ -131,8 +137,9 @@ pub(crate) fn extract_source_evidence_from_tree(
     evidence
 }
 
-/// Emits distinct, non-self `RefersTo` edges. An unresolved member falls back to its
-/// enclosing class-like symbol only if that symbol resolves uniquely.
+/// Turns owned target evidence into distinct, non-self `RefersTo` edges between
+/// positions in `symbols`. An unresolved member falls back to its enclosing
+/// class-like symbol only if that symbol resolves uniquely.
 pub(crate) fn resolve_target_evidence_edges(
     symbols: &[SymbolDefinition],
     symbol_index_by_stable_id: impl Fn(StableSymbolId) -> Option<usize>,

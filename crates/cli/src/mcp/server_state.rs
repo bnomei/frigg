@@ -600,7 +600,8 @@ impl RuntimeTaskGuard {
         }
     }
 
-    /// Starts a guarded task only when no conflicting task exists for any repository alias.
+    /// Checks the supplied repository aliases and registers the task under one write lock.
+    /// Returns the conflicting tasks without registering new work if any are active.
     pub fn try_start_if_no_active_for_any_repository(
         registry: Arc<RwLock<RuntimeTaskRegistry>>,
         conflict_kinds: &[RuntimeTaskKind],
@@ -634,8 +635,9 @@ impl RuntimeTaskGuard {
             .expect("runtime task guard should hold an active task id")
     }
 
-    /// Atomically hands off successful work to the next task kind for this repository.
-    /// Returns `None` if that kind is already active or the original task is missing.
+    /// Finishes the current task and starts its successor under one registry write lock.
+    /// If the next kind is already active, the current task still succeeds but no new guard
+    /// is returned. A missing current task also returns `None`.
     pub fn succeed_and_continue_as(
         mut self,
         kind: RuntimeTaskKind,

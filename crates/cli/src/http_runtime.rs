@@ -63,6 +63,8 @@ pub(super) fn status_http_endpoint_url(bind_addr: SocketAddr) -> String {
     format!("http://{bind_addr}/status")
 }
 
+/// Resolve the HTTP endpoint without opening a socket. `serve`, `adopt`, and `stats` share
+/// the default port when `serve_requested` is set. Otherwise HTTP flags require a port.
 /// Non-loopback binds require both explicit opt-in and a nonblank bearer token.
 pub(super) fn resolve_http_runtime_config(
     cli: &Cli,
@@ -189,6 +191,7 @@ pub(super) async fn serve_http(
         warn!("HTTP bearer token auth disabled for loopback MCP endpoint");
     }
 
+    // Health, status, and routing stats share the MCP endpoint's authority and bearer checks.
     let router = Router::new()
         .route("/healthz", get(health_http_handler))
         .route(

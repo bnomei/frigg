@@ -107,7 +107,7 @@ impl<'a, 'p> Engine<'a, 'p> {
     }
 
     fn bind_parameter(&mut self, parameter: &ParameterDecl, ty: Ty) {
-        // A `varargs` parameter exposes a sequence of elements inside the routine.
+        // Inside the routine, `varargs[T]` behaves like `openArray[T]`.
         let ty = match ty {
             Ty::Basic {
                 kind: Basic::Varargs,
@@ -825,7 +825,8 @@ impl<'a, 'p> Engine<'a, 'p> {
         }
     }
 
-    /// Repeated syntax alone is not proof: a name may be shadowed or call a template.
+    /// Correlate `when` guards only for the same module constant or `defined` flag.
+    /// Identical syntax can hide shadowing or a template call.
     fn guard(&mut self, when: Node<'_>) -> Option<Guard> {
         if !self.branches.is_empty() || self.again != Again::Never || self.macros != 0 {
             return None;
@@ -1191,7 +1192,7 @@ impl<'a, 'p> Engine<'a, 'p> {
                 node.field("function")
                     .into_iter()
                     .for_each(|name| self.pragma(name, count));
-                // `push` and `experimental` take other pragmas as arguments.
+                // `push` takes nested pragmas rather than value arguments.
                 let function = node.field("function").map(|name| name.text(self.text));
                 for part in arguments.into_iter().flat_map(NodeExt::parts) {
                     match function {

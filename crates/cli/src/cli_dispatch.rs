@@ -1,4 +1,5 @@
 //! Dispatch one-shot commands or start MCP over stdio or HTTP with optional workspace watching.
+//! With no subcommand, MCP uses stdio unless a port is set. `serve` always selects HTTP.
 
 use std::error::Error;
 use std::io;
@@ -32,6 +33,7 @@ use crate::{Cli, Command, default_tracing_filter, init_tracing, startup_trace};
 
 pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dyn Error>> {
     startup_trace(startup_trace_enabled, "async_main: entered");
+    // The hook owns stdin and stdout for one host event and needs no workspace or MCP startup.
     if let Some(event) = parse_hidden_hook_event() {
         startup_trace(startup_trace_enabled, "async_main: hidden hook parsed");
         match event {
@@ -194,6 +196,7 @@ pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dy
         .watch
         .enabled_for_transport(transport_kind);
     let runtime_profile = runtime_profile_for_transport(transport_kind, runtime_watch_active);
+    // Watch refreshes and MCP requests must see the same tasks and manifest invalidations.
     let runtime_task_registry = Arc::new(RwLock::new(RuntimeTaskRegistry::new()));
     let validated_manifest_candidate_cache =
         Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));

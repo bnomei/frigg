@@ -434,6 +434,8 @@ impl<'v, 'p> Checker<'v, 'p> {
         }
         let decls = self.deeper(None, |this| this.find_merged(at));
         let decls = decls.filter(|decls| decls.contains(&at));
+        // Keep the known declaration usable, but a missing member could still
+        // belong to another declaration in the merge.
         let is_unknown = decls.is_none();
         let sym = self.intern(decls.as_deref().unwrap_or(&[at]));
         if is_unknown {

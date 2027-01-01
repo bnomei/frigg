@@ -508,6 +508,7 @@ pub(super) fn apply_laravel_blade_page_companion_visibility(
         .then_with(|| left.blended_score.total_cmp(&right.blended_score))
     });
 
+    // A concrete page should complement the requested UI surfaces, not evict their only witness.
     let blade_component_count = matches
         .iter()
         .filter(|entry| is_laravel_blade_component_path(&entry.document.path))

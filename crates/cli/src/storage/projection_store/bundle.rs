@@ -169,8 +169,8 @@ impl Storage {
             .collect())
     }
 
-    /// Returns projection families that are absent, behind the requested heuristic epoch, built from
-    /// other SCIP files, or whose list of blocks is damaged.
+    /// Flags missing families, mismatched heuristic versions or SCIP keys, and damaged
+    /// block lists. This freshness check verifies the list digest, not the stored row bytes.
     pub fn stale_or_missing_retrieval_projection_families_for_repository_snapshot(
         &self,
         repository_id: &str,

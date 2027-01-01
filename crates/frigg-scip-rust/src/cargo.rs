@@ -61,12 +61,14 @@ pub(crate) enum Dependency {
     External,
 }
 
-/// Crate roots and their explicit edges, supplied by Cargo or a dialect's build system.
+/// Crate roots and dependencies for module resolution. The default workspace
+/// accepts standalone build rules without Rust's implicit dependencies.
 #[derive(Debug, Default)]
 pub struct Workspace {
     pub(crate) packages: Vec<Package>,
     pub(crate) targets: Vec<Target>,
-    /// Logical module paths pointing to existing repository sources, not extra documents.
+    /// Map logical module paths to indexed repository paths. Child lookup uses
+    /// the link path without creating a second document for the target.
     pub source_links: BTreeMap<String, String>,
     /// Rust's extern prelude and package-wide dependencies. Standalone build
     /// rules expose only their explicit edges.
@@ -74,8 +76,10 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Register one standalone build rule. Dependency indices refer to the insertion
-    /// order of these rules, including forward references.
+    /// Register a library or binary. Both `directory` and the `root` source file
+    /// are repository-relative. Dependencies map visible crate names to library
+    /// rules by zero-based insertion index, counting binaries too. Forward references
+    /// are allowed.
     pub fn add_crate(
         &mut self,
         directory: String,

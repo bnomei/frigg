@@ -250,7 +250,7 @@ impl<'a> Modules<'a> {
         }
     }
 
-    /// The platform of an app.
+    /// Returns the app's platform only when its header identifies a single local candidate.
     pub(crate) fn platform(&self, app: u32) -> Option<u32> {
         let header = self.facts(app)?.header.as_ref()?;
         if header.kind != HeaderKind::App {
@@ -316,7 +316,9 @@ impl<'a> Modules<'a> {
         }
     }
 
-    /// A file is closed only when all its dependencies are known within the repository.
+    /// Marks files eligible for method lookup without a known receiver type.
+    /// Missing imports or unreadable declarations in any owning package can
+    /// hide another method. Files without an owner also stay open.
     pub(crate) fn closed(&self) -> Vec<bool> {
         let count = self.files.len();
         // Propagate uncertainty through reverse dependencies, including cycles.

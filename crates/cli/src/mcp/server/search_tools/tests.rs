@@ -647,6 +647,7 @@ fn context_efficiency_env_only_metric_failure_degrades_to_no_metadata() {
         runtime_repository_id: "repo-001".to_owned(),
         display_name: "fixture".to_owned(),
         root: root.clone(),
+        // A directory in place of the database forces the manifest lookup to fail.
         db_path: frigg_dir.clone(),
     };
     let matches = vec![TextMatch {

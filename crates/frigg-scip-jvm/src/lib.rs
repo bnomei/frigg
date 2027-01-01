@@ -1,5 +1,9 @@
 //! Resolves Java and Kotlin references against a shared project index.
 //!
+//! Both languages link to the source declaration. For example, Kotlin `bean.size` can
+//! link to Java `getSize()`, and Java `UserKt.greet(user)` to a Kotlin `User.greet`
+//! extension in `User.kt`. The caller's language determines overload selection.
+//!
 //! Source paths stand in for Gradle and Maven metadata. Main sources cannot see tests.
 //! Cross-module visibility is approximate: duplicate fully qualified class names favor
 //! nearby modules, with ties left open. Layouts such as `jvmMain/kotlin`, `common/src`
@@ -32,13 +36,15 @@
 //!
 //! # Limits
 //!
-//! - Lookup considers up to 400 same-name candidates per class or package and 2,000 per
-//!   package lookup across modules before visibility filtering.
-//! - Type resolution limits: 200 supertypes, 255 parameters, 64 type parameters, 64 names
-//!   per path and 120 parts per type. Kotlin limits type nesting to 40 levels and speculative
-//!   lookahead to 400 tokens (e.g. `a < b`).
-//! - Java syntax repair skips files over 512 KiB. Lombok builder class names and method
-//!   prefixes are limited to 200 bytes.
+//! - Package lookup checks at most 2,000 locations across modules before visibility filtering.
+//!   Member and top-level function lookups cut off at 400 same-name candidates rather
+//!   than choosing from a truncated list.
+//! - Hierarchy traversal visits up to 200 classes before adding an implicit `Object`.
+//!   Type resolution allows 255 parameters, 64 type parameters, 64 names per path and
+//!   120 parts per type argument list, counting nested types. Kotlin limits type nesting
+//!   to 40 levels and speculative lookahead to 400 tokens (e.g. `a < b`).
+//! - Java syntax repair skips files over 512 KiB. Lombok name prediction limits reused
+//!   type names, setter prefixes and explicit singular forms to 200 bytes each.
 //! - Frigg's built-in indexer treats files over 2 MiB as unreadable and skips indexing when
 //!   the [`Language::peak_memory`] estimate exceeds its memory allowance.
 //!
@@ -87,7 +93,8 @@ use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 pub use lexer::ProtoMaps;
 pub use library::is_library_name;
 
-/// Joint Java and Kotlin resolver.
+/// Resolves `.java`, `.kt` and `.kts` sources together. Scala, Groovy and Protobuf
+/// files contribute possible names but do not produce documents.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Jvm;
 
@@ -96,7 +103,8 @@ fn is_code(path: &str) -> bool {
     ends.any(|end| path.ends_with(end))
 }
 
-/// Check a module's Kotlin DSL for a literal field of the `BuildConfig` imported at this use.
+/// Check `name` at byte `offset` against an explicit `BuildConfig` import and the
+/// module's literal Kotlin DSL `namespace` and `buildConfigField` name.
 /// This is evidence for a search, not a claim about the active build variant.
 pub fn has_build_config_field(source: &str, offset: usize, name: &str, script: &str) -> bool {
     let tokens = lexer::lex(script);
@@ -115,12 +123,15 @@ pub fn has_build_config_field(source: &str, offset: usize, name: &str, script: &
     imports_generated_class(source, offset, name, script, &tokens, ".BuildConfig")
 }
 
-/// Compose generates `Res` and its resource extensions in `packageOfResClass`.
+/// Check for an import of `Res` or `*` from Compose's `packageOfResClass` before
+/// `name` at byte `offset`. An explicit `Res` import takes precedence over a wildcard.
+/// This checks the import, not whether the resource exists.
 pub fn has_compose_resource_import(source: &str, offset: usize, name: &str, script: &str) -> bool {
     imports_generated_class(source, offset, name, script, &lexer::lex(script), ".Res")
 }
 
-/// Only literal Android DSL settings in the module itself corroborate a binding import.
+/// Return the module's literal Android namespace only when `buildFeatures` explicitly
+/// enables view binding. Conflicting or unsupported settings yield `None`.
 /// Groovy also allows `namespace 'app.ui'` and `viewBinding true` without `=`.
 pub fn view_binding_namespace(script: &str) -> Option<&str> {
     use lexer::Token;

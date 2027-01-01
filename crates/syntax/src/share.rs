@@ -1,5 +1,6 @@
 //! Shared memory budget for concurrent parses. Reservations track the highest
 //! compaction threshold requested since the first compaction, not heap usage.
+//! Dropping a parse's [`Share`] releases its reservation and wakes waiting parsers.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 

@@ -1,4 +1,6 @@
 //! Maps Go import paths to repository directories using module and workspace manifests.
+//! Lookup uses module path prefixes, not dependency versions: `require` does not select
+//! a release and a version-qualified `replace` is indexed by path alone.
 
 use frigg_scip::stored;
 use rustc_hash::FxHashMap;

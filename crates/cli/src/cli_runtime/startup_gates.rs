@@ -49,7 +49,8 @@ pub(crate) fn run_strict_startup_storage_readiness_gate(config: &FriggConfig) ->
     run_strict_startup_storage_readiness_gate_with_output(config, &CliOutput::normal())
 }
 
-/// Blocks serve until storage is initialized and schema-compatible.
+/// Require an existing database for each startup root. A server with no roots skips this check.
+/// Initialization can reset an older schema. Use `index --validate-embeddings` for an audit.
 pub(crate) fn run_strict_startup_storage_readiness_gate_with_output(
     config: &FriggConfig,
     output: &CliOutput,
@@ -110,7 +111,7 @@ pub(crate) fn run_strict_startup_storage_readiness_gate_with_output(
             return Err(reported_io_error(err_message));
         }
         let storage = Storage::new(&db_path);
-        // Initialization resets older schemas. An active watcher rebuilds the missing snapshot.
+        // After a schema reset, an active watcher rebuilds the missing snapshot.
         if let Err(err) = storage
             .initialize()
             .and_then(|()| storage.verify_runtime_readiness())

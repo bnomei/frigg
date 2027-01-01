@@ -1,4 +1,6 @@
 //! Links Goose declarations, local references and calls using program-visible candidates.
+//! Observed generic receivers can suggest field and method targets. Their references
+//! carry open-candidate markers because other specializations may exist.
 
 use std::rc::Rc;
 
@@ -1096,7 +1098,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// `const for <N, A> in fields<T>`
+    /// Bind the written names in `const for <N, A> in fields<T>` once. Uses of
+    /// `A` refer to that binding, not to a generated copy of each field.
     fn compile_time_loop(&mut self, node: Node<'a>) {
         let Some(source) = node.child_by_field_name("source") else {
             return;
@@ -2720,7 +2723,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
         }
     }
 
-    /// `{ x => … }` or `{ … it … }`
+    /// Explicit block parameters get local definitions. An implicit `it` has
+    /// no declaration site, so its reads use the block-parameter marker instead.
     fn function_value(&mut self, node: Node<'a>, receives: Option<&[Type]>) {
         let start = self.scopes.open();
         let mut names = 0;
@@ -2737,7 +2741,8 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                 );
             }
         }
-        // A block that gets nothing has no `it` of its own.
+        // A known zero-argument block leaves an outer `it` visible. Unknown
+        // arity cannot distinguish a new implicit parameter from that binding.
         if names == 0 && receives.is_none_or(|receives| !receives.is_empty()) {
             let is_unclear = receives.is_none() && self.has_it();
             let ty = receives.and_then(|receives| receives.first()).cloned();

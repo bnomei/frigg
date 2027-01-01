@@ -1,4 +1,5 @@
-//! Parses Tree-sitter's generated C lexers into ordered transition rules.
+//! Extracts ordered transition rules from Tree-sitter's generated `ts_lex` and
+//! `ts_lex_keywords` functions. Each transition must target a defined `case`.
 
 use crate::Result;
 use crate::grammar::Constants;

@@ -176,7 +176,8 @@ pub struct ToolInvocation {
     pub finished_at: DateTime<Utc>,
 }
 
-/// Derives a slug and hash from the canonical root, or the supplied path if resolution fails.
+/// Identify a checkout by path, independent of its position in the workspace list.
+/// The slug and hash use the canonical root, or the supplied path if resolution fails.
 pub fn stable_repository_id_for_root(root: &Path) -> RepositoryId {
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let display = canonical_root

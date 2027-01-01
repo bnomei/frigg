@@ -1,7 +1,6 @@
-//! Selection predicates split by candidate shape, query signals, intent, Laravel surfaces, and
-//! rolling selection state.
-
 #![allow(dead_code)]
+//! Selection predicates combine candidate features and query intent with coverage
+//! from earlier picks, including Laravel-specific surface requirements.
 
 pub(super) use super::super::dsl::PredicateLeaf;
 pub(super) use super::super::facts::SelectionFacts;

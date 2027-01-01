@@ -795,6 +795,7 @@ fn hybrid_path_witness_recall_treats_partial_snapshot_rows_as_read_only_fallback
     let storage = Storage::new(db_path);
     let authoritative_projection =
         StoredPathWitnessProjection::from_path("tests/CreatesApplication.php");
+    // The head promises two rows but only one is stored. Search must not cache or repair it.
     storage.replace_retrieval_projection_bundle_for_repository_snapshot(
         "repo-001",
         "snapshot-001",

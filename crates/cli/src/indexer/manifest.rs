@@ -54,7 +54,8 @@ impl FileState {
 }
 
 impl ManifestBuilder {
-    /// Walks the workspace, hashes every discovered file, and returns a sorted manifest snapshot.
+    /// Returns path-ordered digests or fails on a hashing error. Walk diagnostics are
+    /// discarded; use [`Self::build_with_diagnostics`] to see skipped paths.
     pub fn build(&self, root: &Path) -> FriggResult<Vec<FileDigest>> {
         if !root.exists() {
             return Err(FriggError::InvalidInput(format!(
@@ -75,7 +76,7 @@ impl ManifestBuilder {
         Ok(out)
     }
 
-    /// Returns manifest entries alongside walk and read diagnostics.
+    /// Hashes all discovered files, omitting unreadable files with diagnostics.
     pub fn build_with_diagnostics(&self, root: &Path) -> FriggResult<ManifestBuildOutput> {
         if !root.exists() {
             return Err(FriggError::InvalidInput(format!(
@@ -176,7 +177,8 @@ impl ManifestBuilder {
         Ok((output, states))
     }
 
-    /// Reuses matching digests only when the previous check time is known.
+    /// Checks the whole workspace without dirty hints. Supply the check time from
+    /// the same snapshot as `previous_entries`, or `None` to force rehashing.
     pub fn build_changed_only_with_diagnostics(
         &self,
         root: &Path,
@@ -191,12 +193,13 @@ impl ManifestBuilder {
         )
     }
 
-    /// Rehashes hinted files and directory descendants even when metadata matches. On Unix,
-    /// ctime must also safely predate the previous check for a digest to be reusable.
-    /// Without a previous check time every file is hashed.
+    /// Rehashes hinted files and directory descendants even when size and mtime match.
+    /// Hints may be root-relative or absolute. Other files can skip hashing only with a
+    /// check time for `previous_entries` and, on Unix, a ctime safely before that check.
     ///
-    /// Unreadable new files are omitted with diagnostics. A read failure on a known file
-    /// can retain the previous digest only if the path was not marked dirty.
+    /// Omits unreadable new files and paths that disappear or leave the workspace.
+    /// Other hashing failures on known files abort the build for dirty paths; otherwise
+    /// the previous digest and check time are retained with a diagnostic.
     pub fn build_changed_only_with_hints_and_diagnostics(
         &self,
         root: &Path,
@@ -329,7 +332,8 @@ fn hash_manifest_path(root: &Path, path: PathBuf) -> std::io::Result<FileDigest>
     })
 }
 
-/// Whether every file still has the size and modification time that the manifest recorded.
+/// Checks size and mtime of listed files only. This cannot detect additions or
+/// edits that preserve both values.
 pub(super) fn manifest_files_unchanged(entries: &[FileDigest]) -> bool {
     entries.par_iter().all(|entry| {
         entry.path.metadata().is_ok_and(|metadata| {

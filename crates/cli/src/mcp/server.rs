@@ -1,6 +1,7 @@
 //! MCP tool registration and dispatch over stdio and streamable HTTP.
 //! Sessions share repository caches but own their adoptions, result handles, and continuations.
-//! Sessionless HTTP calls select from a shared set of open repositories on each request.
+//! HTTP clients without `initialize` share open repositories and a server-wide target scope,
+//! but their default repository lasts only for the request.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -426,6 +427,7 @@ struct FriggMcpSessionState {
     uses: Option<Arc<CallUses>>,
 }
 
+// Dropping the last session owner triggers release of any remaining repository leases.
 struct FriggMcpSessionStateInner {
     display_session_id: String,
     runtime_state: FriggMcpRuntimeState,
@@ -440,6 +442,8 @@ struct FriggMcpSessionStateInner {
     result_handles: Arc<RwLock<SessionResultHandleCache>>,
 }
 
+// Overlapping attaches to the same repository can confirm adoption without confirming a
+// default change. Wait for the last guard before rolling either one back.
 #[derive(Debug, Default)]
 struct WorkspaceAttachSessionState {
     in_flight: usize,

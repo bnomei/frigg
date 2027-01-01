@@ -335,7 +335,8 @@ impl<'p> View<'p> {
         self.lambdas.borrow_mut().insert(lambda, callable);
     }
 
-    /// Only file resolution requires a recorded answer.
+    /// File resolution records misses too: adding a definition can change a fallback
+    /// even when the file that used it has not changed.
     fn ask(&self, question: impl FnOnce() -> Question) -> bool {
         match &self.mode {
             Mode::File(file) => file.ask(question()).is_some(),
@@ -444,6 +445,7 @@ impl<'p> View<'p> {
         }
         match (found, self.project.builtin(name)) {
             (Exported::Found(_) | Exported::Open, _) => found,
+            // A conditional star export may shadow the builtin, but only on some paths.
             (Exported::Maybe(_), Some(_)) => Exported::Open,
             (Exported::Maybe(binding), None) => Exported::Found(binding),
             (_, Some(slot)) => Exported::Found(self.value(slot)),

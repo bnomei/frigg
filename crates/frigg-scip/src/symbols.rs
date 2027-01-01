@@ -79,6 +79,10 @@ struct Entry {
 /// Project symbol table. Omit package versions from names to avoid invalidating
 /// every document on a version bump. Names are truncated at a UTF-8 boundary before
 /// interning, so longer names may share a prefix and key.
+///
+/// Start at a package. The parent passed to [`Self::add`] or [`Self::share`] must
+/// already exist in this table so the writer can follow the scope chain when
+/// formatting a [`Key`].
 #[derive(Debug)]
 pub struct Symbols {
     language: &'static str,

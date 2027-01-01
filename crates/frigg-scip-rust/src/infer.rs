@@ -1648,6 +1648,8 @@ impl<'v, 'p> Infer<'v, 'p> {
             // An external trait impl on a wrapper precedes one on its dereference target.
             let before = steps.iter().take_while(|before| *before != step);
             let is_behind_foreign = self.can_be_foreign(before);
+            // Receiver adjustment takes priority over method origin: a trait's `&self`
+            // method can win before an inherent `&mut self` method is considered.
             for adjusted in adjustments(step) {
                 if adjusted == *step && self.skips_into_iter(step, name, scope) {
                     continue;
@@ -1946,6 +1948,8 @@ impl<'v, 'p> Infer<'v, 'p> {
     ) -> Lookup {
         let mut found = Vec::new();
         let mut is_open = false;
+        // Each probe starts with the same bindings. Replay only the winner because
+        // rollback also discards the fresh variables in its substitution.
         for candidate in candidates {
             let mark = self.mark();
             let (truth, _) = attempt(self, candidate);

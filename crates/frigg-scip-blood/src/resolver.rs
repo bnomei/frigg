@@ -959,6 +959,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn add_outside(&mut self, position: Position, name: &str) {
+        // Even a library match stays open if an omitted declaration could shadow it.
         let names = if self.project.can_miss(name) {
             &mut self.names.unsettled
         } else {
@@ -1872,7 +1873,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Walk template syntax without introducing its bindings. Both `$x` and `..$x`
+    /// Resolve only splice operands in the generator's scope. Template names
+    /// neither bind nor refer to source declarations. Both `$x` and `..$x`
     /// contain a `dollar_hole`; `$(expr)` switches back to ordinary generator code.
     fn quote_splices(&mut self, node: Node<'a>) {
         if self.depth == MAX_DEPTH || self.is_spent() || node.has_error() {
@@ -2185,6 +2187,7 @@ impl<'a> Resolver<'a> {
 
     /// `html"<p>"` calls `html.begin`, then `finish` on the builder, following the Blood
     /// compiler's `expr_tagged_format_wrapped` in `compiler/resolve/literal.blood`.
+    /// The tag links to `begin`; the implicit `finish` supplies only the result type.
     fn tagged_string(&mut self, node: Node<'a>) -> Option<Type> {
         let any = &Type::Unknown;
         self.value(node.child_by_field_name("string")?, any);
@@ -2663,8 +2666,8 @@ impl<'a> Resolver<'a> {
         }
         let then = node.child_by_field_name("then");
         let found = then.map_or(Type::Unknown, |then| self.value(then, expected));
+        // Bindings from `is` belong to the then branch, not an `else if` condition.
         self.locals.truncate(own_locals);
-        // A block or another `if`.
         let mut after_then = node.children().skip_while(|child| child.kind() != "else");
         let otherwise = after_then.find(|child| child.is_named() && !child.is_extra());
         let wanted = found.or(expected);

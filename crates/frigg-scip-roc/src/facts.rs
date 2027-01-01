@@ -1,4 +1,6 @@
-//! Roc declarations before import and type resolution.
+//! Stores unresolved Roc declarations and imports for incremental indexing.
+//! Project lookup and file resolution replay the same [`name_all`] traversal
+//! to associate persistent declarations with the current source spans.
 
 use frigg_scip::{Budget, In, Key, Name, Out, Stored, Suffix, Written, stored};
 
@@ -274,7 +276,7 @@ fn name_required(
     }
 }
 
-/// Fields and tags of a type.
+/// Nested fields and tags share the enclosing declaration as their symbol parent.
 fn name_parts(
     code: &mut TypeCode,
     around: Key,

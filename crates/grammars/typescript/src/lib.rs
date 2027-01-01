@@ -1,8 +1,8 @@
-//! The Tree-sitter grammars for TypeScript and TSX, in Rust.
-//!
-//! `grammar.js` is Frigg's own version of the grammar named in `UPSTREAM`. `crates/grammars/update.sh`
-//! generates two C parsers from it, from which `frigg-grammar-convert` writes each `tables.bin`.
 #![forbid(unsafe_code)]
+//! TypeScript and TSX use separate grammar tables and the same Rust scanner implementation.
+//! `crates/grammars/update.sh` generates both Tree-sitter C parsers from Frigg's
+//! `grammar.js` variant of the grammar in `UPSTREAM`. `frigg-grammar-convert`
+//! writes one `tables.bin` per dialect.
 
 mod scanner;
 
@@ -10,7 +10,9 @@ use std::sync::LazyLock;
 
 use frigg_syntax_tables::{LanguageFn, LanguageTables};
 
+/// TypeScript with angle-bracket type assertions, as in `<T>value`.
 pub const LANGUAGE_TYPESCRIPT: LanguageFn = LanguageFn::from_fn(|| &TYPESCRIPT);
+/// TypeScript with JSX elements in place of angle-bracket type assertions.
 pub const LANGUAGE_TSX: LanguageFn = LanguageFn::from_fn(|| &TSX);
 
 static TYPESCRIPT: LazyLock<LanguageTables> = LazyLock::new(|| {

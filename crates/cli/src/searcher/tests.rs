@@ -134,6 +134,7 @@ fn semantic_hybrid_fixture(
     semantic_runtime: SemanticRuntimeConfig,
 ) -> FriggResult<(TextSearcher, PathBuf)> {
     let root = temp_workspace_root(test_name);
+    // Both files match `needle` once. A query vector of [0, 1] reverses the lexical path order.
     let semantic_b = semantic_record("repo-001", "snapshot-001", "src/b.rs", 0, vec![1.0, 0.0]);
     let mut semantic_z = semantic_record("repo-001", "snapshot-001", "src/z.rs", 0, vec![0.0, 1.0]);
     semantic_z.start_line = 2;
@@ -306,6 +307,7 @@ fn manifest_entries_for_paths<'a>(
             }
         })
         .collect::<Vec<_>>();
+    // A snapshot can contain paths that the workspace's current ignore rules exclude.
     for path in wanted_paths.difference(&seen_paths) {
         manifest_entries.push(manifest_entry_for_explicit_path(workspace_root, path)?);
     }

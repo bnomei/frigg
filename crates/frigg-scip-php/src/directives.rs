@@ -100,7 +100,8 @@ impl<'v> ProjectView<'v, '_> {
         found
     }
 
-    /// Livewire exposes real instance members of a single renderer, not PHPDoc or mixin members.
+    /// Link `wire:` bindings only to public instance members of the sole Livewire
+    /// component rendering this file. PHPDoc and mixin members are not exposed.
     fn wire_member(&self, owners: &[Key], space: Space, name: Name) -> Option<Key> {
         let &[of] = owners else { return None };
         let question = Question::Inherited { of, space, name };
@@ -190,6 +191,8 @@ impl<'v> ProjectView<'v, '_> {
     }
 }
 
+/// Link tags, directive names and Livewire bindings without the PHP source map:
+/// their spans already refer to the original template.
 pub(crate) fn link_components(
     view: ProjectView<'_, '_>,
     source: &str,

@@ -451,6 +451,7 @@ pub enum ScipIngestError {
 
 pub type ScipIngestResult<T> = Result<T, ScipIngestError>;
 
+/// Selects the decoder for a SCIP artifact. Ingest does not auto-detect the format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScipEncoding {
     /// Frigg's JSON representation using SCIP field names.
@@ -471,16 +472,17 @@ pub enum SymbolGraphError {
 
 pub type SymbolGraphResult<T> = Result<T, SymbolGraphError>;
 
-/// Heuristic and precise navigation data with independent lifetimes.
+/// Heuristic and precise navigation data with independent lifetimes. Cloning copies
+/// the heuristic graph but shares SCIP parts until an update needs a private copy.
 #[derive(Debug, Clone, Default)]
 pub struct SymbolGraph {
     heuristic: HeuristicGraph,
-    /// Shared parts must have disjoint files and symbols within each repository.
     precise: BTreeMap<String, Vec<Arc<PreciseRepository>>>,
 }
 
 impl SymbolGraph {
-    /// Call [`ScipOverlay::finish`] to publish the repository's precise data.
+    /// Opens the repository's first SCIP part for merging. Call [`ScipOverlay::finish`]
+    /// to put it back in the graph, even if an artifact fails to load.
     pub fn scip_overlay(&mut self, repository_id: &str) -> ScipOverlay<'_> {
         let parts = self.precise.entry(repository_id.to_owned()).or_default();
         if parts.is_empty() {
@@ -489,7 +491,9 @@ impl SymbolGraph {
         ScipOverlay::new(Arc::make_mut(&mut parts[0]))
     }
 
-    /// Shares disjoint SCIP parts without copying records or including heuristic nodes.
+    /// Shares SCIP parts without copying records or including heuristic nodes.
+    /// Files and symbols must be disjoint within each repository: exact file and
+    /// symbol lookups stop at the first matching part.
     pub(crate) fn sharing_precise_data<'g>(graphs: impl IntoIterator<Item = &'g Self>) -> Self {
         let mut shared = Self::default();
         for (repository_id, parts) in graphs.into_iter().flat_map(|graph| &graph.precise) {

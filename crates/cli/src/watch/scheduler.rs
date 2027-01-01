@@ -223,6 +223,7 @@ impl RepositoryWatchState {
         if self.manifest_fast.retry_deadline.is_some() && !self.manifest_fast.active {
             return;
         }
+        // Cap the wait from the first edit so continuous writes cannot postpone a run forever.
         let max_delay = debounce
             .checked_mul(MAX_DEBOUNCE_DELAY_MULTIPLIER)
             .unwrap_or(Duration::MAX);
@@ -256,6 +257,8 @@ impl RepositoryWatchState {
         }
     }
 
+    /// Keeps this batch separate from edits arriving during the run so a retry
+    /// can merge both sets of paths without losing newer edits.
     fn mark_started(&mut self, class: WatchRefreshClass) -> Vec<PathBuf> {
         match class {
             WatchRefreshClass::ManifestFast => {

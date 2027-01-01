@@ -1,5 +1,6 @@
-//! Trees of files with syntax errors, as C Tree-sitter 0.26.13 returns them.
 #![allow(clippy::unwrap_used)]
+//! Recovery tree shapes from C Tree-sitter 0.26.13 and Frigg's fallback when
+//! parsing exceeds a size or progress limit.
 
 mod json;
 
@@ -76,7 +77,7 @@ fn a_parse_that_copies_much_has_a_tree() {
             "call",
             200,
         ),
-        // The tokens of strings have states of the scanner.
+        // Compaction must remap the scanner snapshots attached to string tokens.
         (
             frigg_grammar_python::LANGUAGE,
             format!(

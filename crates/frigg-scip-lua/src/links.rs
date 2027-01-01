@@ -1,5 +1,7 @@
-//! Lua SCIP occurrences. [`links`] resolves project facts by ID; [`write`] attaches
+//! Lua SCIP occurrences. [`links()`] resolves project facts by ID; [`write()`] attaches
 //! current source spans, including file-local declarations and references.
+//! A call through a table keeps the written reference to the table. A separate
+//! implicit call requires a verified `__call` on the metatable itself.
 
 use frigg_scip::{Definition, Key, SymbolKind, Target as To, Writer, written};
 use rustc_hash::{FxHashMap, FxHashSet};

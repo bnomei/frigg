@@ -1,7 +1,5 @@
-//! Overlay projection records, decoding, and recall boost accumulation.
-//!
-//! Encodes test-subject and entrypoint-surface links with scored flags, then merges overlay
-//! bonuses into path-witness candidate frontiers during hybrid search.
+//! Revalidate stored test and entrypoint paths against current heuristics. Accumulate
+//! witness bonuses in thousandths, tracking SCIP separately from lexical seed evidence.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -187,7 +185,8 @@ pub(crate) fn encode_test_subject_projection_records(
         .collect()
 }
 
-/// Infer likely subjects for each test from path and language evidence.
+/// Infer likely subjects from path and language evidence. Limit subjects per test
+/// first, then limit how many tests may claim the same subject.
 pub(crate) fn link_tests_to_subjects(
     files: &[&StoredPathWitnessProjection],
 ) -> Vec<StoredTestSubjectProjection> {
@@ -355,6 +354,8 @@ fn strongest_subjects(
     strongest
 }
 
+/// Recompute shared terms and scores from the stored path pairs. One invalid pair
+/// rejects the batch rather than silently dropping a test link.
 pub(crate) fn decode_test_subject_projection_records(
     rows: &[TestSubjectProjection],
 ) -> FriggResult<Vec<StoredTestSubjectProjection>> {
@@ -429,6 +430,8 @@ pub(in crate::searcher) fn decode_entrypoint_surface_projection_record(
     Ok(projection)
 }
 
+/// Recompute terms and flags from each path. Reject the batch if a path no longer
+/// qualifies for the entrypoint surface or its path or source class has changed.
 pub(crate) fn decode_entrypoint_surface_projection_records(
     rows: &[EntrypointSurfaceProjection],
 ) -> FriggResult<Vec<StoredEntrypointSurfaceProjection>> {
@@ -800,6 +803,8 @@ impl RelatedFile<'_> {
     }
 }
 
+/// The stronger query match boosts the opposite endpoint regardless of edge
+/// direction. A positive tie boosts both files; two zero scores contribute nothing.
 pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
     relations: &'r PathRelations,
     surface_terms: &QuestionTerms<'_>,

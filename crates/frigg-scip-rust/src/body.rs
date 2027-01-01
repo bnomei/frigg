@@ -1,4 +1,6 @@
 //! Name resolution in Rust bodies, including pattern bindings and macro expansions.
+//! Calls can use a trait signature for inference before the argument types identify
+//! the impl to link. `Body::finish` retries those links under each call's `cfg`.
 
 mod contracts;
 
@@ -32,6 +34,7 @@ pub(crate) struct Links {
     pub links: Vec<(Span, Target)>,
     /// Rattle argument reads, which never participate in Rust path resolution.
     pub contract_reads: Vec<(Span, Target)>,
+    /// Locals that an open contract read might refer to, for SCIP candidate markers.
     pub incomplete_locals: FxHashSet<u32>,
     /// Declaration spans indexed by local ID.
     pub locals: Vec<Span>,

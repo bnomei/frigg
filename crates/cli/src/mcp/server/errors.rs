@@ -10,6 +10,8 @@ enum FriggErrorTransportCode {
     Internal,
 }
 
+/// Separate the MCP transport code from the Frigg error code and retry advice.
+/// For example, access denial travels as an invalid request, not an invalid parameter.
 pub(super) struct FriggErrorTranslation {
     transport_code: FriggErrorTransportCode,
     message: String,
@@ -234,6 +236,7 @@ impl FriggMcpServer {
         u64::try_from(value).unwrap_or(u64::MAX)
     }
 
+    /// Full SCIP ingest lifts artifact limits, not the limits on fallback source scans.
     pub(super) fn find_references_resource_budgets(&self) -> FindReferencesResourceBudgets {
         let source_max_file_bytes = self
             .config

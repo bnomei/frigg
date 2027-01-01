@@ -107,6 +107,8 @@ impl fmt::Debug for Tree {
 }
 
 impl Tree {
+    /// Top-level node. Its range can exclude leading whitespace even when it
+    /// extends to the end of the file.
     #[must_use]
     pub fn root_node(&self) -> Node<'_> {
         self.node(0)
@@ -187,6 +189,7 @@ impl<'tree> Node<'tree> {
         kind_name(self.tree.language, self.info().kind())
     }
 
+    /// Grammar-specific public symbol, including any alias, or `u16::MAX` for `ERROR`.
     #[inline]
     #[must_use]
     pub fn kind_id(&self) -> u16 {
@@ -209,6 +212,7 @@ impl<'tree> Node<'tree> {
         self.info().has(Info::EXTRA)
     }
 
+    /// Tests this node for `ERROR`, not missing tokens or errors in descendants.
     #[inline]
     #[must_use]
     pub fn is_error(&self) -> bool {
@@ -242,6 +246,7 @@ impl<'tree> Node<'tree> {
         self.record().end as usize
     }
 
+    /// Half-open byte range in the original source. Inserted tokens have empty ranges.
     #[inline]
     #[must_use]
     pub fn byte_range(&self) -> Range<usize> {
@@ -283,6 +288,7 @@ impl<'tree> Node<'tree> {
         }
     }
 
+    /// Skips anonymous children such as punctuation but keeps named extras such as comments.
     pub fn named_children(&self) -> impl Iterator<Item = Self> + use<'tree> {
         self.children().filter(Self::is_named)
     }
@@ -412,7 +418,7 @@ impl<T: Copy> KindTable<T> {
     }
 }
 
-/// The children of a node.
+/// Direct visible children in source order, including anonymous tokens and extras.
 #[derive(Clone)]
 pub struct Children<'tree> {
     tree: &'tree Tree,

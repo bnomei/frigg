@@ -1,7 +1,5 @@
-//! Path-witness retrieval projection encoding and surface-family classification.
-//!
-//! Classifies repository paths into witness flags and generic surface families that drive
-//! path-quality scoring, candidate supplements, and retrieval projection bundle assembly.
+//! Encode query-independent path classifications for hybrid ranking. Detailed witness
+//! flags drive path scoring; coarser surface families link related files and track coverage.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -126,7 +124,8 @@ pub(crate) struct StoredPathWitnessProjection {
     path_facts: OnceLock<SharedPathFacts>,
 }
 
-/// Cached projections of the searched repositories, each sorted by path, as a source of path facts.
+/// Path classifications shared across repositories. Lookup uses the first matching
+/// relative path, so this cache cannot hold repository-specific evidence.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StoredPathFacts(pub(super) Vec<Arc<ProjectionRows<StoredPathWitnessProjection>>>);
 
@@ -268,6 +267,7 @@ fn build_path_witness_projection(path: &str) -> PathWitnessProjection {
     }
 }
 
+/// Produce one row per distinct path, sorted for ordered lookups in the projection store.
 pub(crate) fn build_path_witness_projection_records_from_paths(
     paths: &[String],
 ) -> Vec<PathWitnessProjection> {

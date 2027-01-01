@@ -46,7 +46,7 @@ basics! {
 }
 
 impl Basic {
-    /// The size and sign of an integer type.
+    /// Bit width and signedness for overload matching, treating `int` and `uint` as 64-bit.
     pub(crate) fn integer(self) -> Option<(u8, bool)> {
         Some(match self {
             Self::Int | Self::Int64 => (64, true),
@@ -428,7 +428,6 @@ impl Ty {
         self.parts(MAX_PARTS)
     }
 
-    /// Stop counting at `limit`.
     fn parts(&self, limit: usize) -> usize {
         let mut count = 0;
         let is_more = self.any(&mut |_| {
@@ -513,13 +512,13 @@ impl Meaning {
                     if parameter.ty != other.ty {
                         parameter.ty = Ty::Unknown;
                     }
-                    // Only the first declaration supplies parameter defaults.
+                    // The body can omit defaults supplied by a forward declaration.
                     parameter.has_default |= other.has_default;
                     parameter.is_sink &= other.is_sink;
                 }
                 routine.is_vast |= other.is_vast;
                 routine.inject(&other.injects);
-                // Either alternative can inject names into the caller.
+                // Only shared injections are definite. Others may still shadow the caller's names.
                 let [one, two] = [&routine.declares, &other.declares]
                     .map(|all| all.iter().copied().collect::<FxHashSet<_>>());
                 let uneven = one.symmetric_difference(&two);

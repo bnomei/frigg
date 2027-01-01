@@ -53,7 +53,8 @@ impl PathId {
     }
 }
 
-/// Types with more parts than this are not followed. `A<A<..>, A<..>>` can grow without end.
+/// Bound the expanded size of each argument list, not just its depth. Replacing every
+/// `T` with `Pair<T, T>` doubles the number of occurrences even with sharing.
 const MAX_SIZE: u32 = 120;
 
 written! {
@@ -190,6 +191,8 @@ impl Written for Args {
     }
 }
 
+/// Type information carried between lookups. `Unknown` leaves project targets possible;
+/// `Outside` retains an external name and arguments for matching extensions and generics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Ty {
     #[default]

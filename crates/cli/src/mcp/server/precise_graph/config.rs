@@ -114,6 +114,9 @@ impl FriggMcpServer {
             .is_ignore()
     }
 
+    /// Stage a filtered working directory for an external generator. On Unix, entries
+    /// link back to the source tree, so this is not an isolated copy. The caller removes
+    /// the staging directory after the generator exits.
     pub(in crate::mcp::server) fn create_precise_generation_workspace(
         root: &Path,
         matcher: &Gitignore,

@@ -42,8 +42,8 @@ impl LocalEmbeddingBackend for TextModel {
 }
 
 /// Serializes batches per loaded model. The async entry point runs tokenization
-/// and CPU inference synchronously. A larger requested dimension does not pad
-/// or resize the model's native vectors.
+/// and CPU inference synchronously. Requested dimensions must fit between the
+/// model width and the storage limit; output always keeps the model's native width.
 pub struct LocalEmbeddingProvider {
     model: String,
     output_dimensions: usize,

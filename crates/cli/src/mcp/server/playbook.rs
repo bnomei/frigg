@@ -3,6 +3,8 @@
 use super::*;
 
 impl FriggMcpServer {
+    /// Returns an ordered trace of normalized responses and step failures.
+    /// A step reporting `invalid_params` aborts the run instead.
     pub(super) async fn playbook_run_impl(
         &self,
         playbook: DeepSearchPlaybook,
@@ -50,6 +52,7 @@ impl FriggMcpServer {
         )
     }
 
+    /// Reruns the playbook and returns the new trace. A mismatch is a diff, not a tool error.
     pub(super) async fn playbook_replay_impl(
         &self,
         params: PlaybookReplayParams,
@@ -111,6 +114,8 @@ impl FriggMcpServer {
         )
     }
 
+    /// Links claims to successful steps in the supplied trace without rereading live files.
+    /// A missing or blank answer uses the extracted claims.
     pub(super) async fn playbook_compose_citations_impl(
         &self,
         params: PlaybookComposeCitationsParams,

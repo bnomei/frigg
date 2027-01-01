@@ -235,7 +235,8 @@ impl RegexSearchError {
     }
 }
 
-/// Compiles a regex after enforcing Frigg's pattern-size and structural budgets.
+/// Compile the original pattern under Frigg's syntax and memory budgets. Unlike the
+/// native file scanner, this does not rewrite the expression for line-local matching.
 pub fn compile_safe_regex(pattern: &str) -> Result<Regex, RegexSearchError> {
     validate_regex_budget(pattern)?;
     compile(pattern)

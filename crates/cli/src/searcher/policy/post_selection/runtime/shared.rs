@@ -1,4 +1,4 @@
-//! Shared post-selection helpers for path classification and guardrail comparison.
+//! Runtime guardrails compare workspace support, query overlap, and config locality.
 
 use super::*;
 
@@ -74,7 +74,8 @@ pub(super) fn runtime_companion_surface_supports_query(
         || (facts.has_path_witness_source && facts.path_overlap > 0)
 }
 
-/// Per-workspace support counts for comparing companion candidates against one match list.
+/// Count distinct supporting paths across matches, grouped candidates, and witness hits.
+/// A companion's own path never counts toward its workspace support.
 pub(super) struct RuntimeClusterSupport<'a> {
     support_paths: FxHashSet<&'a str>,
     count_by_workspace: FxHashMap<String, usize>,

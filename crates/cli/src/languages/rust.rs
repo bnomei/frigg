@@ -117,6 +117,9 @@ pub(crate) struct RustExternalModule {
 }
 
 impl RustExternalModule {
+    /// Returns a position in sorted `paths`, not a symbol index. Without a literal
+    /// path override, exactly one of `name.rs` and `name/mod.rs` must exist (or `.rt`
+    /// equivalents for Rattle).
     pub(crate) fn target(&self, symbols: &[SymbolDefinition], paths: &[PathBuf]) -> Option<usize> {
         let symbol = &symbols[self.source_symbol_index];
         let parent = symbol.path.parent()?;
@@ -344,6 +347,8 @@ pub(crate) fn analyze_source(source: &str, symbols: &[SymbolDefinition]) -> Rust
     }
 }
 
+/// Derives test gates, external modules and impl facts for one file. Indices must
+/// refer to symbols extracted from these source bytes and remain corpus-relative.
 pub(crate) fn analyze_indexed_source(
     source: &str,
     symbols: &[SymbolDefinition],
@@ -506,6 +511,8 @@ pub(crate) fn implementation_candidates_from_facts<'a>(
     matches
 }
 
+/// Infers a navigation hint at a one-based line and byte column. Rattle shares the
+/// Rust lookup rules only for program identifiers, not proof text.
 pub(crate) fn navigation_query_hint_from_source(
     path: &Path,
     source: &str,
@@ -1077,6 +1084,8 @@ fn rust_node_text(node: Node<'_>, source: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Unlike structural inspection, cursor lookup also accepts the position just
+/// after a token. At a shared boundary the first named child wins.
 fn rust_focus_node_for_offset(root: Node<'_>, offset: usize) -> Node<'_> {
     let mut current = root;
     loop {

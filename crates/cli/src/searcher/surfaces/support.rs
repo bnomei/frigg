@@ -1,7 +1,6 @@
-//! Support, test, and documentation surface classification.
-//!
-//! Maps repository paths to `SourceClass` values and support-surface predicates that tune path
-//! quality, witness recall, and diversification guardrails.
+//! Classify repository paths for witness recall and diversification. Contracts, docs,
+//! fixtures and tests have dedicated source classes that take precedence over the
+//! generic runtime, project and support classification.
 
 use std::path::Path;
 
@@ -84,6 +83,8 @@ pub(in crate::searcher) fn is_test_harness_path(path: &str) -> bool {
     )
 }
 
+/// Group coverage by workspace member and role, so `packages/app/src` and
+/// `packages/app/tests` can each earn a representative. Root files have no subtree.
 pub(in crate::searcher) fn coverage_subtree_root(path: &str) -> Option<String> {
     const CONTAINER_SEGMENTS: &[&str] = &["apps", "packages", "crates", "libs", "services"];
     const ROLE_SEGMENTS: &[&str] = &[

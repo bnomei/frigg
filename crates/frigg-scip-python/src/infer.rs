@@ -1,4 +1,6 @@
 //! Python type inference for attribute lookup, generic calls, operators and narrowing.
+//! Lookup tracks types separately from definition targets. An ambiguous method call
+//! can still yield a useful return type for the next lookup in a chain.
 
 use smallvec::SmallVec;
 
@@ -160,7 +162,8 @@ impl<'v, 'p> Infer<'v, 'p> {
             let Some(found) = self.view.deeper(|| self.attribute_of(*atom, name)) else {
                 return Found::OPEN;
             };
-            // Skip closed alternatives missing the attribute if another supplies it.
+            // A class with a fully known MRO and no such member contributes no
+            // definition. A dynamic `__getattr__` can still change the result type.
             if found.is_open && self.is_closed(*atom) {
                 is_missing = true;
                 if self.makes_attributes(*atom) {
@@ -186,7 +189,6 @@ impl<'v, 'p> Infer<'v, 'p> {
         }
     }
 
-    /// `__getattr__` can synthesize undeclared attributes.
     fn makes_attributes(&self, atom: Atom) -> bool {
         let class = match atom {
             Atom::Instance(class, _) | Atom::Own(class, Form::Instance) => class,
@@ -1500,6 +1502,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                         .call_method(iterator, known.next, &[])
                         .unwrap_or(Ty::UNKNOWN),
                     None => {
+                        // Without `__iter__`, Python can iterate a sequence by integer index.
                         let int = Given::plain(self.instance(known.int, &[]));
                         self.call_method(own, known.getitem, &[int])
                             .unwrap_or(Ty::UNKNOWN)

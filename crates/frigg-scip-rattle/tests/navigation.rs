@@ -1,4 +1,5 @@
-//! Exercise public incremental documents, including inputs that must not link.
+//! Rattle navigation across edits: distinguish program references from proof
+//! names and keep calls open when the crate graph cannot establish a dependency.
 
 use frigg_scip::check::{self, Run, Texts, run};
 use frigg_scip::{Language, OPEN_PREFIX, Role};

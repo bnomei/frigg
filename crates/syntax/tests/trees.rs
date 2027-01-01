@@ -1,5 +1,5 @@
-//! Public tree traversal, field lookup and parser recovery limits.
 #![allow(clippy::unwrap_used)]
+//! Public tree traversal, field lookup and parser recovery limits.
 
 mod json;
 

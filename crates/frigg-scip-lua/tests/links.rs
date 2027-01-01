@@ -1,3 +1,5 @@
+//! Lua link targets, open names and implicit calls across modules and incremental edits.
+
 use std::fmt::Write;
 
 use frigg_scip::OUTSIDE_PREFIX;

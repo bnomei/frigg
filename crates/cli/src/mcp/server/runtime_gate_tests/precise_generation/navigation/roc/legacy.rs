@@ -1,3 +1,6 @@
+//! Legacy Roc outline and call recovery when indentation separates declarations
+//! that the parser groups into a single block.
+
 use super::*;
 
 #[test]

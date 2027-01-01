@@ -1,5 +1,6 @@
-//! Matches, captures and messages of queries, as C Tree-sitter 0.26.13 returns them.
 #![allow(clippy::unwrap_used)]
+//! Match order and diagnostics from C Tree-sitter 0.26.13, plus Frigg's
+//! cancellation, deep nesting and literal prefilter regressions.
 
 mod json;
 
@@ -8,8 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use frigg_syntax::{Capture, Parser, Query};
 
-/// The matches and the captures of a query, each in its order, or the message
-/// for a query that does not compile.
+/// Compare matches in completion order separately from captures in source order.
 fn run(query: &str, source: &str) -> Result<[String; 2], String> {
     let tree = json::parse(source);
     let query =

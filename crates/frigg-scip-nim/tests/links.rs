@@ -1,3 +1,6 @@
+//! Nim link targets across imports, overloads and template expansion, including
+//! bindings that depend on which `when` branch is active.
+
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -18,8 +21,8 @@ fn resolve(files: &[(&str, &str)]) -> Run {
     run
 }
 
-/// References by line, excluding external symbols. `?` marks open references;
-/// locals use their declaration's line and column.
+/// Omits external references and marks open ones with `?`. Locals use their
+/// declaration's one-based line and zero-based UTF-8 byte column.
 fn names(run: &Run, path: &str, lines: impl std::ops::RangeBounds<u32>) -> String {
     let document = &run.documents[path];
     let mut out = String::new();
@@ -158,7 +161,7 @@ optional.extractAll()
         }));
     }
 
-    // Once the module is in the repository, the alias leads to that file instead.
+    // Adding the module redirects the alias from a local symbol to the file.
     files.insert(
         "zippy/ziparchives.nim".into(),
         "type Archive* = object\nproc extractAll*() = discard\n".into(),

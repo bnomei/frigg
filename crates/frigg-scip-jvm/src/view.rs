@@ -284,9 +284,9 @@ pub(crate) struct Cache {
     primary: OnceCell<FxHashMap<ClassIndex, MemberIndex>>,
     /// Hierarchies after platform-specific alias expansion.
     aliased: RefCell<FxHashMap<Key, Arc<Above>>>,
-    /// Resolution reached the nesting limit.
+    /// A depth failure keeps dependent references open until the enclosing scope ends.
     is_cut: Cell<bool>,
-    /// A candidate list exceeded its traversal limit.
+    /// A lookup limit marks the whole file unfinished, even after scope recovery.
     is_unfinished: Cell<bool>,
 }
 
@@ -329,7 +329,8 @@ pub(crate) struct View<'a, 'p> {
 }
 
 impl<'a, 'p> View<'a, 'p> {
-    /// Returns `None` if the file or the library is not known.
+    /// Require project and library metadata and matching declaration counts: file-local
+    /// class and member indices address the project's key lists by position.
     pub(crate) fn new(
         world: World<'a, 'p>,
         file: Name,
@@ -2040,6 +2041,7 @@ impl<'a, 'p> View<'a, 'p> {
     // Relations between types.
 
     /// Check assignability, accounting for Kotlin primitives and Java boxing.
+    /// A depth or work cutoff yields `Maybe`, not evidence against an overload.
     pub(crate) fn is_subtype(&self, one: &Ty, other: &Ty) -> Likely {
         self.is_subtype_at(one, other, 0)
     }
@@ -2313,7 +2315,7 @@ impl<'a, 'p> View<'a, 'p> {
                         };
                     }
                     let is_fun = info.language == Language::Java || info.flags.has(Flags::FUN);
-                    // Kotlin has interfaces of its own for these.
+                    // Kotlin's own `Iterable` and `Comparable` do not support SAM conversion.
                     if !is_fun || [self.known.iterable, self.known.comparable].contains(class) {
                         return None;
                     }

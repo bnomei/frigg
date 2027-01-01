@@ -1,5 +1,5 @@
-//! Serializable policy trace types for path quality, path witness, selection, and post-selection
-//! stages. Used by rule-trace helpers and optional post-selection diagnostics.
+//! Serializable score transitions for path quality, path-witness recall, and selection.
+//! Post-selection repairs share the stage labels but record paths rather than scores.
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -31,6 +31,7 @@ pub(crate) enum PolicyEffect {
     Multiply(f32),
 }
 
+/// One applied effect with matching `all` and `any` leaves in declaration order.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub(crate) struct PolicyRuleTrace {
@@ -48,6 +49,7 @@ pub(crate) struct PolicyTrace {
     pub rules: Vec<PolicyRuleTrace>,
 }
 
+/// An absent trace means tracing was disabled; an empty trace means no effect applied.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub(crate) struct PolicyEvaluation {

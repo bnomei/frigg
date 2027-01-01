@@ -1,3 +1,6 @@
+//! Rust navigation with the built-in resolver, including partial coverage under
+//! `cfg(test)` and retry hints while a replacement index is being written.
+
 use super::*;
 
 #[test]

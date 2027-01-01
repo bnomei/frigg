@@ -1,4 +1,5 @@
-//! Reference and declaration resolution, including match counts before pagination.
+//! `find_references` counts matches before pagination. Partial SCIP coverage can
+//! supply precise hits, but a miss still requires a heuristic search.
 
 use super::*;
 use frigg::mcp::types::NavigationTargetSelectionStatus;

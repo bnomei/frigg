@@ -1,4 +1,5 @@
-//! Resolves references in Nim type annotations and declarations.
+//! Resolves references in Nim type annotations, declarations and concept requirements.
+//! Embedded values such as field defaults and variant labels use expression lookup.
 
 use frigg_scip::SymbolKind;
 use frigg_syntax::Node;
@@ -247,7 +248,7 @@ impl Engine<'_, '_> {
         }
     }
 
-    /// `selector` is the discriminant type for variant object fields.
+    /// A variant object's discriminant supplies the expected type for `of` labels.
     fn field_types(&mut self, node: Node<'_>, selector: &Ty) {
         let mut selector = selector.clone();
         for part in node.parts() {

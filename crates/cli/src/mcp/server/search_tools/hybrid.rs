@@ -13,6 +13,8 @@ use crate::mcp::types::{
 use crate::path_class::is_test_helper_path;
 use crate::searcher::{SearchFilters, SearchTextQuery, TextSearcher};
 
+/// Exact symbol and text hits can boost other lines in the same file. An exact-match
+/// rank reason alone does not verify the candidate's coordinates.
 #[derive(Debug, Clone, Default)]
 struct SearchHybridExactPivotAssistInternal {
     applied: bool,
@@ -51,6 +53,7 @@ impl SearchHybridExactPivotAssistInternal {
     }
 }
 
+/// Distinguishes channel health from whether semantic hits survived ranking.
 pub(crate) struct SearchHybridWarningContext<'a> {
     pub(crate) lexical_only_mode: bool,
     pub(crate) query_shape: SearchHybridQueryShape,
@@ -63,6 +66,8 @@ pub(crate) struct SearchHybridWarningContext<'a> {
 }
 
 impl FriggMcpServer {
+    /// Returns ranked candidates for follow-up, never an exhaustive total or continuation,
+    /// even when the result fits below the top-k limit.
     pub(crate) async fn search_hybrid_impl(
         &self,
         params: SearchHybridParams,
@@ -886,6 +891,7 @@ impl FriggMcpServer {
         }
 
         let text_hits_path_regex = Self::search_hybrid_exact_pivot_path_regex(&relevant_paths)?;
+        // A global hit cap could hide a later candidate line behind many hits in one file.
         let text_hits = searcher
             .search_literal_with_filters_diagnostics(
                 SearchTextQuery {
@@ -1189,6 +1195,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Prefers runtime source for navigation, breaking ties by discovery order.
+    /// The pivot rank is one-based in the returned results.
     pub(crate) fn search_hybrid_utility_summary(
         matches: &[SearchHybridMatch],
     ) -> SearchHybridUtilitySummary {

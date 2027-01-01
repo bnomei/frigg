@@ -1,4 +1,6 @@
 //! Repository discovery, file listings, and index health for MCP and the HTTP status endpoint.
+//! `/status` lists startup roots without adopting them. A session can also see roots it
+//! adopted by path, but not another session's private attachments.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

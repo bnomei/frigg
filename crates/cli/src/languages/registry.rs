@@ -1,6 +1,7 @@
 //! Language capabilities, path-specific grammars and symbol readers.
-//! Each thread caches only the last returned Tree-sitter parser to reuse buffers
-//! across files without retaining a full set of buffers per language.
+//! Frigg's Rust syntax engine (`frigg_syntax`) parses with converted Tree-sitter
+//! grammar tables. Each thread keeps only the last returned parser so it can
+//! reuse buffers without retaining a set per grammar.
 
 use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
@@ -94,7 +95,7 @@ impl ParserPoolKey {
     /// Reader tables use contiguous discriminants ending at `Rattle`.
     const COUNT: usize = Self::Rattle as usize + 1;
 
-    /// Fails for Blade, which Frigg parses without Tree-sitter.
+    /// Blade uses its own template parser outside this pool.
     fn for_language(language: SymbolLanguage) -> FriggResult<Self> {
         Ok(match language {
             SymbolLanguage::Rust => Self::Rust,
@@ -296,7 +297,8 @@ impl SymbolLanguage {
         Self::Rattle,
     ];
 
-    /// Resolves the language adapter key from a repository-relative file path.
+    /// Selects an outline and structural search adapter by filename, without reading the file.
+    /// `.blade.php` takes precedence over `.php`; Laravel's extensionless `artisan` is PHP.
     pub fn from_path(path: &Path) -> Option<Self> {
         if blade::is_blade_path(path) {
             return Some(Self::Blade);
@@ -522,7 +524,8 @@ pub(crate) fn supported_language_for_path(
     language.supports(capability).then_some(language)
 }
 
-/// Maps source and documentation paths to language labels for semantic chunking.
+/// Selects embedding input by path, independently of outline support. Only a subset of
+/// source languages qualify, but documentation and data files can also yield chunks.
 pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static str> {
     if blade::is_blade_path(path) {
         return Some(SymbolLanguage::Blade.as_str());
@@ -594,6 +597,7 @@ pub(crate) fn heuristic_implementation_strategy(
     }
 }
 
+/// Selects the same grammar for query compilation as for parsing the file.
 pub(crate) fn tree_sitter_language_for_path(
     language: SymbolLanguage,
     path: &Path,
@@ -601,11 +605,13 @@ pub(crate) fn tree_sitter_language_for_path(
     ParserPoolKey::for_path(language, path).map(ParserPoolKey::tree_sitter_language)
 }
 
+/// Uses the default grammar. Use `parser_for_path` when TypeScript may include TSX.
 pub(crate) fn parser_for_language(language: SymbolLanguage) -> FriggResult<PooledParser> {
     Ok(pooled_parser(ParserPoolKey::for_language(language)?))
 }
 
-/// Borrows a pooled Tree-sitter parser configured for the language and path-specific grammar variant.
+/// Borrows a `frigg_syntax` parser. The path selects a grammar variant (TSX for `.tsx`),
+/// not the language itself.
 pub(crate) fn parser_for_path(language: SymbolLanguage, path: &Path) -> FriggResult<PooledParser> {
     Ok(pooled_parser(ParserPoolKey::for_path(language, path)?))
 }

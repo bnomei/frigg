@@ -29,7 +29,8 @@ struct Meaning {
     definition: crate::graph::PreciseOccurrenceRecord,
 }
 
-/// SCIP target and optional corpus counterpart. Rust outlines omit fields and locals.
+/// A SCIP candidate paired with its outline selection or disambiguation choices.
+/// The second entry can be absent for SCIP-only symbols such as Rust locals.
 pub(in crate::mcp::server) type PreciseTarget = (
     DirectPreciseNavigationTarget,
     Option<ResolvedNavigationTarget>,
@@ -42,7 +43,8 @@ fn definition_target_id(occurrence: crate::graph::PreciseOccurrenceRecord) -> Op
         .then_some(occurrence.symbol)
 }
 
-/// Cache source text and line offsets once per path when classifying occurrences.
+/// Cache source text and line offsets for one repository. Paths alone key the cache,
+/// so occurrences from another root need a separate instance.
 #[derive(Default)]
 pub(in crate::mcp::server) struct OccurrenceSources(BTreeMap<String, Option<OccurrenceSource>>);
 
@@ -251,6 +253,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Collect definition sites for all cursor meanings. Report the first target
+    /// with a definition in `target_precise_symbol`, or return `None` if none qualify.
     #[allow(clippy::type_complexity)]
     pub(in crate::mcp::server) fn try_precise_definition_fast_path(
         corpus: &RepositorySymbolCorpus,
@@ -697,7 +701,8 @@ impl FriggMcpServer {
         })
     }
 
-    /// Return the graph even if it cannot resolve the cursor, for use by fallback resolution.
+    /// Resolve a cursor only in a single-repository scope. Return the loaded graph
+    /// even on a miss so fallback resolution can check for unresolved occurrences.
     pub(in crate::mcp::server) fn precise_target_at(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -1886,6 +1891,8 @@ impl FriggMcpServer {
         })
     }
 
+    /// Resolve a SCIP identity through its definition, never by ranking namesakes.
+    /// A definition without an outline can still supply a navigation target.
     pub(in crate::mcp::server) fn resolved_target_by_precise_id(
         corpus: &Arc<RepositorySymbolCorpus>,
         precise_target: &crate::graph::PreciseSymbolRecord,
@@ -2003,6 +2010,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Normalize the spelling of a navigation path without resolving symlinks or
+    /// checking repository containment. Use `navigation_path_within_root` for that check.
     pub(in crate::mcp::server) fn canonicalize_navigation_path(
         root: &Path,
         raw_path: &str,
@@ -2534,6 +2543,8 @@ impl FriggMcpServer {
         });
     }
 
+    /// Follow incoming SCIP implementation and instance type-definition edges
+    /// to the implementing symbols' definition sites.
     pub(in crate::mcp::server) fn precise_implementation_matches_for_symbol(
         graph: &SymbolGraph,
         repository_id: &str,
@@ -2594,6 +2605,9 @@ impl FriggMcpServer {
         matches
     }
 
+    /// Infer Rust implementation rows from indexed references inside `impl` blocks,
+    /// not explicit SCIP implementation edges. For a trait match, look up the
+    /// receiver by name but keep the stable ID of the enclosing `impl`.
     pub(in crate::mcp::server) fn precise_implementation_matches_from_occurrences(
         graph: &SymbolGraph,
         target_corpus: &RepositorySymbolCorpus,

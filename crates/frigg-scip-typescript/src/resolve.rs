@@ -1,5 +1,9 @@
 //! Emit TypeScript definitions, references and implementation links, distinguishing
 //! unresolved project names from external symbols.
+//!
+//! A method call can name both a contract property and a callback returned by a factory.
+//! Linking the callback requires tracing the receiver back to the factory call.
+//! A candidate marker records a possible callback without adding a navigable link.
 
 use std::ops::Range;
 
@@ -38,6 +42,8 @@ pub(crate) fn resolve(
         }
         return;
     };
+    // Recreate the index maps: project keys refer to pruned declarations, while
+    // references in this file use the full declaration tables.
     let (_, orders) = prune(&file, view.budget());
     let Some(checker) = Checker::new(path, &file, &orders, view) else {
         for mention in &file.mentions {

@@ -16,6 +16,8 @@ const DEFAULT_DOCUMENT_SYMBOLS_LIMIT: usize = 200;
 const MAX_DOCUMENT_SYMBOLS_LIMIT: usize = 1000;
 
 impl FriggMcpServer {
+    /// Counts and pages outline roots. With `top_level_only` disabled, each root brings
+    /// its descendants without consuming additional page slots.
     pub(crate) async fn document_symbols_impl(
         &self,
         params: DocumentSymbolsParams,
@@ -277,7 +279,7 @@ impl FriggMcpServer {
         format!("document-symbols-v2:{:016x}", hasher.finish())
     }
 
-    /// Counts the whole outline but allocates rows and path copies only for the requested page.
+    /// Resolves ancestry across the file but allocates rows and path copies only for the page.
     fn document_symbol_page(
         symbols: &[SymbolDefinition],
         repository_id: &str,

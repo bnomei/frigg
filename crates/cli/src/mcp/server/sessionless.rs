@@ -596,6 +596,8 @@ impl SessionlessCall {
             &position,
         ];
         request.extend(binding.repository_ids.iter().map(String::as_bytes));
+        // Bind to first use, not token issuance. An edit during the search must make
+        // the next page stale rather than give the old results the new revision.
         let revisions = {
             let used = lock(&self.used);
             binding
@@ -656,7 +658,8 @@ impl SessionlessCall {
 }
 
 impl FriggMcpServer {
-    /// The server for one request without a session. Its default repository lasts for the request.
+    /// Add per-call repository pins to a fresh HTTP handler. The clone shares its default
+    /// repository with that handler, so the handler itself must be request-local.
     pub(super) fn without_session(&self) -> Self {
         let mut server = self.clone();
         server.session_state.call = Some(Arc::new(SessionlessCall {
@@ -786,6 +789,8 @@ impl FriggMcpServer {
         repository: Arc<OpenRepository>,
     ) -> Result<AttachedWorkspace, ErrorData> {
         let workspace = repository.workspace.clone();
+        // Idle eviction takes the usage lock before the watcher lock. Register this
+        // call first so eviction cannot detach the watcher between lookup and use.
         self.record_use(&workspace);
         {
             let mut watching = lock(&repository.watching);

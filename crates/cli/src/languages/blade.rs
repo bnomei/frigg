@@ -153,7 +153,8 @@ pub(crate) enum BladeRelationKind {
     DynamicComponent,
 }
 
-/// Unresolved `@extends`, `@include` or component reference with its expected target kind.
+/// Unresolved template reference. `@extends` and `@include` target views, `@yield`
+/// targets sections, and component tags target components even if names coincide.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct BladeRelationEvidence {
     pub(crate) owner_symbol_id: Option<StableSymbolId>,
@@ -177,8 +178,8 @@ pub(crate) struct FluxComponentHint {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BladeSourceEvidence {
     pub(crate) relations: Vec<BladeRelationEvidence>,
-    /// Opening name offset and closing tag offset, in source order. The symbol span
-    /// must stay on the name for stable IDs and cursor navigation.
+    /// Byte offsets of the opening name and the start of its closing tag, in source
+    /// order. The symbol span stays on the name for stable ids and cursor navigation.
     pub(crate) component_ends: Box<[(usize, usize)]>,
     pub(crate) livewire_components: Vec<String>,
     pub(crate) wire_directives: Vec<String>,
@@ -187,6 +188,8 @@ pub(crate) struct BladeSourceEvidence {
 }
 
 impl BladeSourceEvidence {
+    /// Tests containment within one template. A component inferred from the file
+    /// path has an empty anchor, not an opening tag, so it cannot contain children here.
     pub(crate) fn component_contains(
         &self,
         parent: &SymbolDefinition,
@@ -382,8 +385,9 @@ pub(crate) fn extract_source_evidence_from_source(
     evidence
 }
 
-/// Emits distinct, non-self `RefersTo` edges for unique targets of the expected kind.
-/// Case-insensitive lookup applies only when no exact match exists.
+/// Emits distinct, non-self `RefersTo` edges between positions in `symbols`.
+/// Requires an indexed owner and a unique target of the expected kind. Lookup
+/// ignores ASCII case only when no exact match exists.
 pub(crate) fn resolve_relation_evidence_edges(
     symbols: &[SymbolDefinition],
     symbol_index_by_stable_id: impl Fn(StableSymbolId) -> Option<usize>,

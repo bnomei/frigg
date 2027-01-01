@@ -716,6 +716,7 @@ async fn core_read_file_line_range_can_bypass_full_file_size_limit() {
     cleanup_workspace_root(&workspace_root);
 }
 
+// The request's `max_bytes` limits the slice; the server's `max_file_bytes` limits the source.
 #[tokio::test]
 async fn core_read_file_line_range_rejects_file_exceeding_max_file_bytes_before_read() {
     let workspace_root = temp_workspace_root("read-file-line-range-max-file-bytes");

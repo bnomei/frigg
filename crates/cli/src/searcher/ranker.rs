@@ -69,8 +69,10 @@ fn excerpt_channel_priority(channel: EvidenceChannel) -> usize {
     }
 }
 
-/// Returns at most `limit` documents, each represented by one anchor. This ranking
-/// does not apply hybrid diversification or post-selection guardrails.
+/// Rank at most `limit` distinct repository paths without diversification or guardrails.
+/// Pass path witnesses alongside text hits in `lexical_hits`: each input slice has its
+/// own normalization maximum, while the hit's channel determines which score it updates.
+/// A zero limit skips weight validation.
 pub fn rank_hybrid_evidence(
     lexical_hits: &[HybridChannelHit],
     graph_hits: &[HybridChannelHit],
@@ -147,7 +149,9 @@ impl RankedAnchor<'_> {
     }
 }
 
-/// Text hits and path witnesses share the lexical channel weight.
+/// Text hits and path witnesses share a normalization maximum and a channel weight.
+/// Repeated hits at the same anchor contribute their strongest score per channel
+/// but retain all distinct provenance IDs.
 pub(super) fn blend_hybrid_anchors<'a>(
     lexical_hits: [&'a [HybridChannelHit]; 2],
     graph_hits: &'a [HybridChannelHit],
@@ -217,6 +221,9 @@ pub(super) fn group_hybrid_ranked_evidence(
     grouped
 }
 
+/// Feed anchors in rank order: the first sets the file's scores and later anchors
+/// fill a diminishing share of the remaining gap to one. Choosing a more informative
+/// excerpt never resets those accumulated scores.
 pub(super) fn group_all_hybrid_ranked_evidence(
     ranked_anchors: &[HybridRankedEvidence],
     weights: HybridChannelWeights,

@@ -1,4 +1,6 @@
-//! Workspace lifecycle MCP wire types: attach, prepare, index, runtime tasks, and precise status.
+//! MCP wire types for the workspace lifecycle, index freshness, runtime tasks, and source reads.
+//! A `repository_id` selects a repository; a `close_key` releases a particular opening.
+//! Sessionless clients can hold separate openings on the same shared repository.
 
 use crate::settings::RuntimeProfile;
 use schemars::JsonSchema;

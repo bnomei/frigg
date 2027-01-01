@@ -1,4 +1,6 @@
-//! Type and signature resolution, including name links and incremental lookup dependencies.
+//! Resolve Rust type paths, generic bounds and associated types in item signatures and bodies.
+//! The project caches signatures without source links. Per-file resolution records lookup
+//! dependencies through `View` and links type names at their use sites.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -1097,6 +1099,8 @@ impl DefTypes {
         view.set_removal(removal);
         let mut types = Self::read(&view, id, &mut |_, _| ());
         let disputed_by = view.disputed_by.get();
+        // A signature can stay active while a `cfg` switch changes what its names
+        // mean. Cache a second reading for callers excluded by those same flags.
         if removal.is_kept() && !disputed_by.is_kept() {
             view.set_removal(disputed_by);
             let elsewhere = Self::read(&view, id, &mut |_, _| ());

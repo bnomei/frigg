@@ -211,7 +211,7 @@ pub(crate) fn parse(text: &str) -> Option<Tree> {
     (!tree.parser_gave_up()).then_some(tree)
 }
 
-/// Nim ignores underscores and case after the initial letter. Backtick-quoted
+/// Nim ignores underscores and ASCII case after the first character. Backtick-quoted
 /// components form a single name.
 pub(crate) fn normalized(written: &str) -> Cow<'_, str> {
     let is_plain = |(at, sign): (usize, char)| {

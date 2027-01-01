@@ -1,3 +1,6 @@
+//! Rattle symbol identity across module aliases and the boundary between executable
+//! code, contracts, and proof text.
+
 use super::*;
 
 #[cfg(unix)]

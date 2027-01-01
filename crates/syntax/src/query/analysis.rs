@@ -1,5 +1,5 @@
-//! Parse-table analysis of impossible patterns and guaranteed query steps
-//! (`ts_query__analyze_patterns`).
+//! Uses the grammar's parse tables to reject impossible query patterns and
+//! identify steps that permit early capture delivery (`ts_query__analyze_patterns`).
 
 use std::cmp::Ordering;
 use std::sync::atomic::{self, AtomicBool};
@@ -67,8 +67,8 @@ struct Analysis {
     did_abort: bool,
 }
 
-/// Rejects impossible patterns and marks guaranteed steps for early capture delivery.
-/// Cancellation or an analysis limit clears guarantees for the affected children.
+/// Cancellation or an analysis limit clears guarantees for the affected children
+/// rather than treating an incomplete search as proof that a pattern is impossible.
 pub(super) fn analyze(patterns: &mut Patterns, stop: &AtomicBool) -> Result<(), PatternError> {
     let parents = mark_children(patterns)?;
     let nonterminals = nonterminals(patterns, &parents);
@@ -384,8 +384,8 @@ impl Way {
     }
 }
 
-/// A binary search that finds the last of several equal items. It makes the comparisons of C, which
-/// matters where the order is not total.
+/// Binary search for the last equal item or the insertion point. Preserve C's
+/// comparison order because the path ordering is not total.
 fn search<T>(items: &[T], compare: impl Fn(&T) -> Ordering) -> (usize, bool) {
     let (mut index, mut size) = (0, items.len());
     if size == 0 {

@@ -1,4 +1,6 @@
-//! Per-file Goose imports, declarations and unresolved types for project-wide lookup.
+//! Collect position-independent Goose declarations, imports and callback evidence.
+//! Types can depend on call results or block parameters, so the file records
+//! those dependencies before the project selects visible overloads.
 
 use std::ops::Range;
 
@@ -165,6 +167,8 @@ const MAX_PARTS: usize = 64;
 /// Limits assignment chains followed when inferring callback argument types.
 const MAX_STEPS: u32 = 16;
 
+/// Keeps recoverable declarations alongside names that syntax errors may hide.
+/// Parser or budget exhaustion yields no facts rather than a partial file.
 pub fn declare(source: &str, budget: &Budget) -> Option<Facts> {
     let tree = parse(source)?;
     let root = tree.root_node();
@@ -584,7 +588,7 @@ impl<'a> Reader<'a> {
         };
         let parameters = function.child_by_field_name("type_parameters");
         let mut slot = 0;
-        // Only nested function declarations introduce local names.
+        // Skip the enclosing function itself: its name is not a nested binding.
         for node in function.descendants().skip(1) {
             if !self.budget.spend(1) {
                 break;
@@ -691,6 +695,8 @@ impl<'a> Reader<'a> {
                         names.extend(name.map(|name| (self.text(name), ty.unwrap_or(passed))));
                     }
                     if names.is_empty() {
+                        // A potential implicit `it` depends on what this call passes
+                        // to the block. It is not a written parameter declaration.
                         names.push(("it", Known::Call(node, Gives::Passed(0))));
                     }
                     for (name, known) in names {

@@ -1,3 +1,5 @@
+//! `scip-python` discovery and publication of a single workspace index in place of stale shards.
+
 use super::*;
 
 #[test]

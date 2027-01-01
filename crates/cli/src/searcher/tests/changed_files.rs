@@ -502,7 +502,7 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
     };
 
     let root = temp_workspace_root("changed-files-one-file");
-    // More symbols than the limits for terms and anchors keep.
+    // Exceed both limits so live and indexed reads must agree on which terms and anchors survive.
     let many_symbols = (0..40)
         .map(|n| format!("pub fn order_step_{n}() {{}}\npub struct OrderStep{n};\n"))
         .collect::<String>();
@@ -531,7 +531,7 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
             "resources/views/orders.blade.php",
             "<x-layout>\n@include('orders.list')\n</x-layout>\n",
         ),
-        // The symbol of a view is named after its path.
+        // The prefilter must recognize Blade view names even when they occur only in the path.
         ("resources/views/vendor/_row.blade.php", "<td></td>\n"),
         ("notes/empty.txt", ""),
         (

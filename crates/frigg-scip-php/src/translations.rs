@@ -5,14 +5,20 @@ use crate::lower::{literal, literal_place};
 use crate::syntax::{Kind, NodeExt, parse};
 use crate::templates::values;
 
-/// A dynamic argument belongs to the helper but cannot identify a translation.
+/// The key supplied to a recognized Laravel translation helper or Blade `@lang` directive.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TranslationKey {
+    /// A string literal without its quotes, with escaped backslashes collapsed.
     Literal(String),
+    /// The key cannot be extracted, including concatenations, interpolated strings
+    /// and literals beyond the resolver's length limit.
     Dynamic,
 }
 
-/// Check the whole first argument, not just a quoted prefix in a concatenation.
+/// Classify the key at a byte offset in the original PHP or Blade source.
+/// `__`, `trans`, `trans_choice` and `Lang::get` match on the callee or first argument.
+/// For `@lang` in `.blade.php` files, only the first argument matches.
+/// Returns `None` outside those spans, not [`TranslationKey::Dynamic`].
 pub fn translation_key_at(path: &str, source: &str, offset: usize) -> Option<TranslationKey> {
     let template = is_template(path).then(|| Template::read(source));
     let text = template.as_ref().map_or(source, |t| t.code.text.as_str());
@@ -45,8 +51,10 @@ pub fn translation_key_at(path: &str, source: &str, offset: usize) -> Option<Tra
     })
 }
 
-/// Byte offsets inside the quotes of matching keys in a language file. `item` is the
-/// path after the filename, e.g. `custom.email.required` in `validation.php`.
+/// Find literal keys in arrays returned at the top level of a PHP language file.
+/// `item` omits the filename, e.g. `custom.email.required` in `validation.php`.
+/// Byte offsets point just inside the opening quote of the matching key,
+/// whether the path appears as one dotted string or as nested keys.
 pub fn translation_definition_offsets(source: &str, item: &str) -> Vec<usize> {
     let Some(tree) = parse(source) else {
         return Vec::new();

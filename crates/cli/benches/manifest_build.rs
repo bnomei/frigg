@@ -1,4 +1,4 @@
-//! Full-workspace manifest walk and file hashing on a shared fixture.
+//! Measure the manifest walk and collection of file sizes and mtimes without hashing contents.
 
 #[path = "common/mod.rs"]
 mod support;

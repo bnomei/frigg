@@ -1,6 +1,6 @@
-//! Check the Frigg-first skill's intent map and guidance against expected public MCP tools.
-
 #![allow(clippy::panic)]
+
+//! Check the Frigg-first skill's intent map and guidance against the public MCP tool list.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -49,7 +49,7 @@ fn known_public_tool_tokens() -> BTreeSet<&'static str> {
     PUBLIC_TOOL_NAMES.iter().copied().collect()
 }
 
-/// Count known names by substring; this cannot detect unknown tool names or routing order.
+/// Match known names by substring; this cannot detect unknown tool names or routing order.
 fn extract_public_tool_mentions(text: &str) -> BTreeSet<&'static str> {
     let public = known_public_tool_tokens();
     let mut found = BTreeSet::new();

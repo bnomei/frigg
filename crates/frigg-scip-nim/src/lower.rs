@@ -13,7 +13,7 @@ use crate::facts::{
 use crate::library::PLACE;
 use crate::syntax::{Kind, NodeExt, normalized, parse};
 
-/// Pragmas that the compiler knows.
+/// Recognized pragmas. Treat `async` and unlisted names as potential pragma macros.
 pub(crate) const PRAGMAS: &[&str] = &[
     "acyclic",
     "align",
@@ -195,8 +195,7 @@ pub(crate) fn declare_tree(path: &str, text: &str, tree: &Tree, budget: &Budget)
     }
     if path.ends_with(".nims") || path.ends_with(".nimble") {
         facts.paths = configured_paths(text);
-        // `system` includes these declarations only under `defined(nimconfig)`.
-        // An include does not introduce a module alias.
+        // Model `system`'s `defined(nimconfig)` include without introducing a module alias.
         facts.imports.push(Import {
             path: "std/system/nimscript".into(),
             name: name_of(""),
@@ -205,6 +204,7 @@ pub(crate) fn declare_tree(path: &str, text: &str, tree: &Tree, budget: &Budget)
             is_maybe: false,
         });
     }
+    // A nesting cutoff can hide declarations, so partial facts cannot rule out a name.
     (!lower.is_cut).then_some(facts)
 }
 

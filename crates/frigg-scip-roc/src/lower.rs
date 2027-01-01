@@ -1,4 +1,6 @@
 //! Extracts Roc headers, imports and declarations without resolving names.
+//! Legacy syntax recovery also supplies declaration and call spans when the
+//! grammar splits a binding across nodes or drops an identifier entirely.
 
 use frigg_scip::{Budget, Name, SymbolKind};
 use frigg_syntax::{Node, Tree};
@@ -17,7 +19,11 @@ pub(crate) fn declare(module: &str, text: &str, budget: &Budget) -> Option<Facts
     declare_tree(module, text, &mut tree, budget).map(|(facts, _)| facts)
 }
 
-/// Recover file boundaries for declarations, outlines and call classification alike.
+/// Restores declaration boundaries lost to legacy wildcard arms or backpasses.
+///
+/// Pass the original tree and matching source after identifying a legacy file.
+/// The retry preserves byte offsets but can still contain errors. Keep the
+/// original tree for diagnostics and use it for lookup if this returns `None`.
 pub fn recover_legacy_tree(tree: &Tree, text: &str) -> Option<Tree> {
     let root = tree.root_node();
     if tree.parser_gave_up() || !root.has_error() {
@@ -1155,7 +1161,8 @@ impl<'a> Lower<'a> {
     }
 }
 
-/// Exclude payload types from the tag's source range in `Name(Str)`.
+/// Returns the byte range of `Name` in a `Name(Str)` tag type, excluding its
+/// payload. The range is empty at the node start if no word survives.
 pub fn tag_name(node: Node<'_>, text: &str) -> std::ops::Range<usize> {
     let start = node.start_byte();
     let word = words(node.text(text))
@@ -1187,18 +1194,18 @@ fn recovered_value(equal: Node<'_>, name: &str, is_function: bool) -> Item {
     })
 }
 
-/// The file declaration following a wildcard arm and the arm's missing result.
+/// A file declaration merged with the preceding wildcard arm by parser recovery.
 pub struct WildcardDeclaration<'t, 's> {
+    /// The declaration starts at column zero on the line containing this `=`.
     pub equal: Node<'t>,
     pub name: &'s str,
     pub is_function: bool,
     result: At,
 }
 
-/// In a split legacy `when`, `_ -> fallback` and `items = ...` can become
-/// a single file-level `_ = ...` with `-> fallback\nitems` in an error.
-/// Neither word survives as an identifier. Keep the real initializer and
-/// require the entire gap to agree with the parsed wildcard, arrow and `=`.
+/// Recovers `items` when a split `when` merges `_ -> fallback` and `items = ...`
+/// into a file-level `_ = ...`. Both names disappear into an error, so the
+/// source gap must contain a bare arm result and a dedented declaration name.
 pub fn legacy_wildcard_declaration<'t, 's>(
     node: Node<'t>,
     text: &'s str,
@@ -1462,8 +1469,9 @@ pub fn legacy_record_declarations<'t, 's>(
     })
 }
 
-/// Check the source after a file-level name when `f = \a, b ->` or
-/// `f = \(a, b) ->` parses only through `a`.
+/// Recognizes a legacy lambda from the source following a binding name, including `=`.
+/// `f = \a, b ->` and `f = \(a, b) ->` can parse only through `a`. Both forms
+/// require distinct bare parameters and a body on the same or an indented line.
 pub fn legacy_lambda(rest: &str) -> bool {
     legacy_lambda_head(rest, false)
 }
@@ -2689,7 +2697,8 @@ fn split_continuation(
 /// In `then outer (inner x (n - 1)) ...` recovery can drop `inner x`
 /// entirely. Only reparse between sibling parentheses in the first argument;
 /// neither a later error in this arm nor one in `else` can bind its callee.
-/// Return the opening delimiter and the same-line byte range of the callee.
+/// Returns the opening delimiter and the same-line byte range of the callee,
+/// or `None` if `spend` denies the scan or reparse.
 pub fn legacy_nested_callee<'t>(
     text: &str,
     node: Node<'t>,
@@ -3677,7 +3686,8 @@ fn record_helper(text: &str, binding: Node<'_>, budget: &Budget) -> Option<Branc
     })
 }
 
-/// A function signature and its matching definition cannot be a tuple binding.
+/// Detects a damaged `decl_left` that wraps a function signature and its
+/// matching lambda. Its apparent tuple pattern must not declare file values.
 pub fn legacy_swallowed_lambda(left: Node<'_>, text: &str) -> bool {
     if !left.has_error()
         || left.start_position().row == left.end_position().row
@@ -5146,8 +5156,9 @@ fn branch_local(text: &str, equal: Node<'_>, budget: &Budget) -> Option<BranchLo
     Some(local)
 }
 
-/// Bare argument spans lost inside the first element of `then (f x (...), ...)`.
-/// The next parenthesis starts a separate argument, not a call to `x`.
+/// Returns the error node and half-open source byte ranges of bare arguments
+/// lost in `then (f x (...), ...)`. The next parenthesis starts a separate
+/// argument, not a call to `x`. A denied `spend` request stops recovery.
 pub fn legacy_tuple_arguments<'t>(
     text: &str,
     node: Node<'t>,
@@ -5475,8 +5486,8 @@ fn legacy_operand(word: &str) -> bool {
         )
 }
 
-/// In a damaged `(f { ... } x y)` the record can survive without a node for `f`.
-/// Require an actual opening parenthesis and a complete list of bare arguments.
+/// Recovers the byte range of `f` from the record in `(f { ... } x y)` even
+/// when `f` has no node. The `(` and trailing bare arguments must be present.
 pub fn legacy_record_argument(record: Node<'_>, source: &str) -> Option<std::ops::Range<usize>> {
     let parent = record.parent()?;
     if record.k() != Kind::Record

@@ -162,6 +162,7 @@ impl Ty {
 
     fn changed(&self, budget: &Budget, change: &mut dyn Change) -> Option<Ty> {
         let changed = budget.deeper(|| self.changed_parts(budget, change));
+        // `None` would reuse the original subtree, including any unsubstituted variables.
         changed.unwrap_or(Some(Self::Unknown))
     }
 

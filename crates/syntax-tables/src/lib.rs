@@ -1,4 +1,5 @@
-//! The tables of a Tree-sitter grammar, and the interface of its external scanner.
+#![deny(unsafe_code)]
+//! Tree-sitter grammar tables and external scanner contracts for Frigg's Rust parser.
 //!
 //! `frigg-grammar-convert` turns the `parser.c` of a grammar into a binary blob. A grammar crate
 //! (`frigg-grammar-<language>`) embeds that blob, decodes it with [`LanguageTables::decode`] and
@@ -25,7 +26,6 @@
 //! object whose `Drop` replaces C's `destroy`.
 //!
 //! The crate began as `mesquite_language` 0.26.1, which translated Tree-sitter's C declarations.
-#![deny(unsafe_code)]
 
 use std::fmt;
 
@@ -58,7 +58,7 @@ pub const BLOB_MAGIC: &[u8; 8] = b"TSPORTTB";
 /// Blob layout version, independent of the Tree-sitter ABI. Version 3 stores lexer tables.
 pub const BLOB_FORMAT_VERSION: u32 = 3;
 
-/// `TSSymbolMetadata`.
+/// Visibility, naming and supertype flags for a grammar symbol or alias (`TSSymbolMetadata`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SymbolMetadata {
     pub visible: bool,
@@ -74,7 +74,8 @@ pub struct MapSlice {
     pub length: u16,
 }
 
-/// `TSFieldMapEntry`.
+/// Assigns a field to a production child, directly or through a hidden rule
+/// (`TSFieldMapEntry`). Child indices exclude extras.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FieldMapEntry {
     pub field_id: FieldId,
@@ -135,7 +136,7 @@ pub struct LanguageMetadata {
     pub patch_version: u8,
 }
 
-/// A function that creates a grammar's external scanner (C's `external_scanner.create`).
+/// Creates a fresh external scanner for one source file (C's `external_scanner.create`).
 pub type ScannerCreateFn = fn() -> Box<dyn ExternalScanner>;
 
 /// One scanner serves all stack versions of a single parse. Before each scan the
@@ -154,7 +155,8 @@ pub trait ExternalScanner: Send {
     fn deserialize(&mut self, buffer: &[u8]);
 }
 
-/// The `external_scanner` part of `TSLanguage`.
+/// Maps external token indices to grammar symbols and pairs the generated
+/// validity rows with a Rust scanner constructor (`TSLanguage.external_scanner`).
 #[derive(Clone)]
 pub struct ExternalScannerTables {
     /// The flattened `external_scanner.states` array. Row `i` marks valid external
@@ -168,7 +170,9 @@ pub struct ExternalScannerTables {
     pub create: ScannerCreateFn,
 }
 
-/// All tables for one grammar. The fields have the same names as in C's `TSLanguage`.
+/// Grammar data shared by parsers and queries in the `frigg-syntax` Rust runtime.
+/// Fields follow C's `TSLanguage`. The grammar crate supplies `tables.bin` and
+/// any scanner constructor; per-parse scanner state lives outside these tables.
 #[derive(Clone)]
 pub struct LanguageTables {
     /// The ABI version (14 or 15). C calls it `version` in ABI 14 and `abi_version`
@@ -218,10 +222,11 @@ pub struct LanguageTables {
     pub alias_sequences: Vec<Symbol>,
     /// `lex_modes`: one per state.
     pub lex_modes: Table<LexMode>,
-    /// `lex_fn`.
+    /// Main token lexer (`lex_fn`), entered at the current mode's lex state.
     pub lexer: LexTable,
     /// `keyword_lex_fn` (`None` when C has NULL). It starts in state 0.
     pub keyword_lexer: Option<LexTable>,
+    /// Word token to check with the keyword lexer, or 0 to disable reclassification.
     pub keyword_capture_token: Symbol,
     /// `external_scanner` (`None` when the grammar has no external tokens).
     pub external_scanner: Option<ExternalScannerTables>,

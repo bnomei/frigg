@@ -78,6 +78,7 @@ async fn search_rows_show_the_part_of_a_long_line_around_the_match() {
         format!("{}\n{long}\n{full}\n{at_end}\n", "b".repeat(501)),
     )
     .expect("seed long lines");
+    // The 100-byte lookback lands inside a euro sign, so the excerpt starts 102 bytes back.
     let shown = format!("…{}needle_one();{}…", "€".repeat(34), "x".repeat(385));
     let before = format!("{}…", "b".repeat(500));
 

@@ -6404,6 +6404,7 @@ async fn impact_bundle_keeps_test_rows_and_bindings_beyond_the_action_cap() {
         );
     }
 
+    // A complete section can still have fewer proof targets than rows: each proof needs an action.
     assert_eq!(impact.recovery.next_actions.len(), 8);
     assert!(tests.proof_targets_truncated && !tests.proof_targets.is_empty());
     for proof in impact.sections.iter().flat_map(|s| &s.proof_targets) {

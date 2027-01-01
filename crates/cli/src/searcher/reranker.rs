@@ -60,6 +60,8 @@ fn hybrid_ranked_evidence_order(
         .then(left.excerpt.cmp(&right.excerpt))
 }
 
+/// Select documents by policy score, breaking ties by evidence rank. The returned
+/// scores remain the original blends, not the coverage-dependent selection scores.
 pub(super) fn diversify_hybrid_ranked_evidence(
     ranked: &[HybridRankedEvidence],
     limit: usize,
@@ -298,6 +300,8 @@ fn document_identity(entry: &HybridRankedEvidence) -> (String, String) {
     )
 }
 
+/// Reserve part of the rank window for new repository, surface family and subtree
+/// combinations backed by witnesses or relation hints. Fill unused slots by rank.
 pub(super) fn build_coverage_grouped_pool(
     grouped: &[HybridRankedEvidence],
     selection_limit: usize,

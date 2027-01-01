@@ -1,6 +1,8 @@
-//! `frigg-grammar-convert <parser.c> <directory>` writes Tree-sitter parse and lexer tables
-//! to `<directory>/tables.bin`. `crates/grammars/update.sh` supplies the generated C parser;
-//! external scanners remain handwritten Rust.
+//! Extracts Tree-sitter parse and lexer tables for Frigg's Rust runtime without
+//! compiling the generated C parser. External scanners remain handwritten Rust.
+//!
+//! `crates/grammars/update.sh` runs `frigg-grammar-convert <parser.c> <directory>`
+//! to write or replace `tables.bin` in an existing grammar directory.
 
 mod blob;
 mod grammar;

@@ -1122,7 +1122,7 @@ fn graph_channel_shares_a_graph_only_for_the_same_files() -> FriggResult<()> {
     assert!(finds_listener(&linked, None)?);
     assert_eq!(graphs(), 2);
 
-    // Requests with and without a filter use different files, and do not drop each other's graph.
+    // Only the unfiltered graph includes the Blade view. Both graphs must stay cached.
     fs::write(linked.join("order.blade.php"), "<p>Order</p>\n").map_err(FriggError::Io)?;
     assert!(finds_listener(&linked, None)?);
     assert_eq!(graphs(), 2, "the graph without the new file is dropped");

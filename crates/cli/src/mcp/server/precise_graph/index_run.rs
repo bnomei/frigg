@@ -11,6 +11,7 @@ use crate::manifest_validation::{LiveFiles, with_file_checks_of_request, with_li
 
 /// CLI generation plan and worker handles. Pass to `FriggMcpServer::finish_precise_generation`
 /// after database indexing to collect results and run any deferred tools.
+/// Dropping the plan detaches running workers and skips deferred work.
 pub struct PreciseGenerationRun {
     pub changed: usize,
     pub deleted: usize,
@@ -29,7 +30,7 @@ pub(super) enum BegunGeneration {
 
 impl FriggMcpServer {
     /// Start generation from the index plan's file snapshot when available. Later edits
-    /// must remain visible to the next run.
+    /// must remain visible to the next run. An unknown repository id is an error.
     #[doc(hidden)]
     pub fn begin_precise_generation(
         &self,

@@ -132,7 +132,7 @@ fn imported<'k>(
 /// Omit imports needed only by routine bodies.
 fn without_unused_imports(modules: &mut BTreeMap<String, Vec<String>>) {
     let is_import = |line: &str| line.starts_with("import ") || line.starts_with("from ");
-    // Per module: all exported names, then just type names.
+    // Check re-exports against all names, but retained signatures against type names only.
     let mut names: BTreeMap<String, [BTreeSet<String>; 2]> = BTreeMap::new();
     for (name, lines) in &*modules {
         let own = names.entry(name.clone()).or_default();
@@ -331,7 +331,7 @@ impl Module<'_> {
                     self.routine(child, source);
                 }
                 kind if kind.ends_with("_declaration") => self.routine(child, source),
-                // Such as `when`, and calls like `since (1, 1):`.
+                // `when` branches and blocks passed to `since (1, 1):` can contain exports.
                 "when" | "elif_branch" | "else_branch" | "statement_list" | "argument_list" => {
                     self.block(child, source, path);
                 }
@@ -534,7 +534,7 @@ impl Module<'_> {
             let mut names = names
                 .map(|name| flat(name, source))
                 .collect::<BTreeSet<_>>();
-            // A template may forward its body to another template.
+            // Templates ending in `It` may inject `it` indirectly by forwarding the body.
             if flat(name, source).ends_with("It*") {
                 names.insert("it".to_owned());
             }

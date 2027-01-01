@@ -1,3 +1,6 @@
+//! SCIP freshness across index runs when source edits, persisted artifacts, and the
+//! running server's cached graphs change independently.
+
 use super::*;
 
 #[test]

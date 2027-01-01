@@ -1,3 +1,6 @@
+//! Per-language isolation of built-in SCIP indexes when a resolver fails, exceeds its
+//! memory budget, or yields to an external index.
+
 use super::*;
 use crate::mcp::server::precise_graph::LOWER_LIMITS;
 use crate::mcp::types::WorkspaceParams;

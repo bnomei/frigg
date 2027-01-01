@@ -1,3 +1,6 @@
+//! Python reference and call precision when several signatures share a body or a
+//! receiver's type is unknown.
+
 use super::*;
 
 #[test]

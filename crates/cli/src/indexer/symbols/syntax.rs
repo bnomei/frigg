@@ -1,4 +1,6 @@
-//! Shared syntax nodes, spans and captures for the Blade and Tree-sitter query engines.
+//! Shared nodes, spans and captures for structural search. The `TreeSitter` variants
+//! use `frigg_syntax` to run Tree-sitter grammars and queries in Rust. Blade templates
+//! use `frigg_blade_syntax` instead.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -39,6 +41,8 @@ pub struct StructuralQuery {
 }
 
 impl StructuralQuery {
+    /// Defers validation until search selects a grammar. The same query text can be
+    /// valid for one file and invalid for another.
     pub fn new(text: &str) -> Self {
         Self {
             text: text.trim().to_owned(),

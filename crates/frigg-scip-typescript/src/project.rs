@@ -209,6 +209,8 @@ enum Meant {
     Lost,
 }
 
+/// Shared index of declarations and module targets built from pruned file facts.
+/// Lookups use the caller's configuration to decide which globals and augmentations merge.
 #[derive(Debug)]
 pub struct Project {
     /// Module ranges keyed by file path. The first module represents the file itself.
@@ -1629,6 +1631,8 @@ impl Finder<'_> {
     }
 
     fn module_export(&mut self, module: u32, name: Name) -> Option<Meant> {
+        // A repeated re-export path adds no target. A depth cutoff, in contrast,
+        // may hide a target and must not look like a missing export.
         if !self.visited.insert((module, name)) {
             return None;
         }

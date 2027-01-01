@@ -1,5 +1,5 @@
-//! Path-witness recall rules gated by eligibility predicates, then scored by overlap, entrypoint,
-//! Laravel, example, and runtime-config rule sets.
+//! Path-witness recall starts with query overlap. Recognized surfaces such as entrypoints
+//! and build workflows can qualify for scoring even without a shared path term.
 
 use super::super::dsl::{
     Predicate, ScoreRule, ScoreRuleSet, apply_score_rule_sets, predicate_matches,
@@ -676,6 +676,7 @@ const SCORE_RULES: &[ScoreRule<PathWitnessFacts>] = &[
 
 pub(crate) const RULE_SET: ScoreRuleSet<PathWitnessFacts> = ScoreRuleSet::new(SCORE_RULES);
 
+/// Eligibility alone does not ensure recall. Only positive scores survive, even when tracing.
 pub(crate) fn evaluate(
     ctx: &PathWitnessFacts,
     trace: bool,

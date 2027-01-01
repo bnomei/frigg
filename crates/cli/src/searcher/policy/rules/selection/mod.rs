@@ -23,7 +23,7 @@ use super::super::kernel::PolicyProgram;
 #[cfg(test)]
 use super::super::trace::PolicyEvaluation;
 
-/// Declaration order determines which additive bonuses later multipliers scale.
+/// Base multipliers scale the path-adjusted score, not the additive bonuses that follow.
 const RULE_SETS: &[ScoreRuleSet<SelectionFacts>] = &[
     base::RULE_SET,
     contracts::RULE_SET,
@@ -52,6 +52,7 @@ impl SelectionRules {
         Self(QuestionRules::new(ctx, RULE_SETS))
     }
 
+    /// Score a candidate for the original query using its current coverage snapshot.
     pub(crate) fn score(&self, ctx: &SelectionFacts) -> f32 {
         let mut program = PolicyProgram::new(ctx.base_score);
         self.0.apply(&mut program, ctx);

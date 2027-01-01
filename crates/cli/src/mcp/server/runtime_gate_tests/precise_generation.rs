@@ -1,6 +1,6 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for SCIP generation, timeouts, cache invalidation, and navigation coverage.
+//! Shared indexing and navigation fixtures for built-in resolvers and external SCIP generators.
 
 use super::*;
 use serde_json::{Value, json};

@@ -1,4 +1,5 @@
-//! Nim declarations before import and type resolution.
+//! Position-independent Nim declarations, imports and search paths for incremental indexing.
+//! Names and type syntax remain unresolved until project construction.
 
 use frigg_scip::{Budget, In, Name, Out, Stored, Written, stored};
 use rustc_hash::FxHashMap;

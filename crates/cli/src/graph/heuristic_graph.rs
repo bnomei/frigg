@@ -103,6 +103,7 @@ impl SymbolGraph {
         self.heuristic.nodes.shrink_to_fit();
     }
 
+    /// Looks up a heuristic node by extraction id, not by SCIP identifier.
     pub fn symbol(&self, symbol_id: &str) -> Option<SymbolNode> {
         let id = self.heuristic.ids.find(symbol_id)?;
         Some(self.heuristic.node(id))
@@ -116,7 +117,7 @@ impl SymbolGraph {
         self.heuristic.outgoing.len()
     }
 
-    /// Heap estimate, used by caches with a byte budget.
+    /// Cache size estimate for both graphs. Each shared SCIP part counts at full size.
     pub(crate) fn estimated_heap_bytes(&self) -> usize {
         let graph = &self.heuristic;
         // B-tree nodes are about two thirds full on average.

@@ -1,7 +1,6 @@
-//! Query term extraction and overlap helpers for hybrid ranking.
-//!
-//! Normalizes exact terms, overlap tokens, path stems, and witness-specific term filters used by
-//! lexical alignment, path-witness recall, semantic retention, and reranker diversification.
+//! Hybrid ranking distinguishes exact terms from broader overlap evidence. Exact terms
+//! keep underscores and fold ASCII case. Overlap also considers identifier parts,
+//! hyphenated compounds, plurals and abbreviations such as `cmd` and `pkg`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -24,6 +23,8 @@ pub(super) fn hybrid_query_exact_terms(query_text: &str) -> Vec<String> {
     tokens.into_iter().map(|(_, token)| token).collect()
 }
 
+/// Keep distinct exact terms and hyphenated compounds that identify a subject,
+/// excluding generic witness requests such as `test` or `entrypoint`.
 pub(crate) fn hybrid_specific_witness_query_terms(query_text: &str) -> Vec<String> {
     const GENERIC_WITNESS_TERMS: &[&str] = &[
         "action",
@@ -227,6 +228,8 @@ pub(super) fn hybrid_query_overlap_terms(query_text: &str) -> Vec<String> {
     tokens
 }
 
+/// Count matching candidate tokens, not distinct query terms. Repeated words in
+/// an excerpt can contribute more than once.
 pub(super) fn hybrid_overlap_count(
     candidate_terms: impl IntoIterator<Item = impl AsRef<str>>,
     query_terms: &[String],

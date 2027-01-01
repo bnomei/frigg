@@ -19,7 +19,8 @@ use std::hash::{Hash, Hasher};
 pub(super) const MAX_ROW_LINE_BYTES: usize = 500;
 const BINARY_EXCERPT: &str = "[Binary match: excerpt omitted]";
 
-/// Suppress binary excerpts and clip long lines around the match at UTF-8 boundaries.
+/// Suppresses binary excerpts and clips long lines around the match at UTF-8 boundaries.
+/// `None` keeps the original excerpt. The byte limit applies per line before ellipses.
 pub(super) fn shorten_lines(excerpt: &str, lines_before: usize, column: usize) -> Option<String> {
     const BYTES_BEFORE_MATCH: usize = 100;
     if excerpt.contains('\0') {
@@ -852,6 +853,8 @@ impl FriggMcpServer {
         Ok(())
     }
 
+    /// Keeps unbound rows in the page totals but issues match IDs only for verified text.
+    /// Count-only responses retain the occurrence count without rows or a handle.
     pub(super) fn present_search_text_response(
         &self,
         mut response: SearchTextResponse,
@@ -970,6 +973,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Preserves the ranking caveat in compact mode: graph evidence helps rank candidates
+    /// but does not establish call edges for navigation.
     pub(super) fn present_search_hybrid_response(
         &self,
         mut response: SearchHybridResponse,

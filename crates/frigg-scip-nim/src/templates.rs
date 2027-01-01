@@ -88,8 +88,7 @@ impl Engine<'_, '_> {
         {
             return None;
         }
-        // Only plain routine calls: a macro or another template could rebind an
-        // argument. Keep the normal dirty-template checks for the callees.
+        // Macros and templates can rebind arguments. Callees still use dirty-template lookup.
         let mut captures = FxHashMap::default();
         for call in node.field("body")?.parts() {
             let function = call.field("function")?;
@@ -134,9 +133,8 @@ impl Engine<'_, '_> {
         Some(captures)
     }
 
-    /// A parameterless local template can only expand inside its declaring proc.
-    /// Require standalone calls and rule out rebinding anywhere in that proc's body,
-    /// including inside the expansion itself. Unrelated local lets are harmless.
+    /// A parameterless local dirty template can capture a proc parameter if every
+    /// use is a standalone call and neither the proc nor the expansion rebinds it.
     pub(crate) fn parameter_captures(
         &mut self,
         node: Node<'_>,
@@ -279,8 +277,7 @@ impl Engine<'_, '_> {
             .then_some((node.start_byte(), id))
     }
 
-    /// Capture the actual local IDs while resolving the template. A local ID has no
-    /// meaning in another file, so these bindings never enter project facts.
+    /// Local IDs at a substitution site are file-scoped and cannot enter project facts.
     pub(crate) fn capture_locals(&mut self, node: Node<'_>) {
         let Some((at, id)) = self.frames.last().and_then(|frame| frame.splice) else {
             return;

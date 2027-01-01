@@ -1,4 +1,5 @@
-//! Runtime-config post-selection guardrails for root, local, and ordering surfaces.
+//! Recover local and root runtime configs without displacing a requested build workflow.
+//! Reordering stays within the slots already occupied by config-related matches.
 
 use super::*;
 

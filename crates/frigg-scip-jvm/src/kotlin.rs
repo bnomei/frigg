@@ -1,5 +1,6 @@
-//! Parses Kotlin declarations and expressions into the shared JVM AST. Recovery must
-//! account for declarations such as `fun interface` that could shadow a namesake.
+//! Parses Kotlin into the shared JVM AST, including Java facade and accessor names.
+//! Recovery must account for declarations such as `fun interface` that could shadow
+//! a namesake.
 
 use std::cell::Cell;
 
@@ -155,7 +156,7 @@ fn ends(text: &str, tokens: &[Lexeme]) -> Vec<u32> {
     ends
 }
 
-/// JVM facade class for top-level declarations.
+/// Default Java facade for top-level declarations unless `@file:JvmName` overrides it.
 pub(crate) fn file_class(file_name: &str) -> String {
     let stem = file_name.split('.').next().unwrap_or(file_name);
     let mut chars = stem.chars();
@@ -1656,7 +1657,7 @@ impl<'s> Reader<'s> {
         let name = self.word(name);
         let mut other_names = java_names(&modifiers, &name.text, false);
         if flags.has(Flags::OVERRIDE) {
-            // It can be the getter or setter of a class in Java.
+            // An override of a Java accessor can still be used as a property in Kotlin.
             let property = java::property_name(&name.text, values.len());
             other_names.extend(property.map(|property| Name::of(&property)));
         }
@@ -2995,7 +2996,8 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// How Java calls a function, or the getter and the setter of a property.
+/// Java lookup aliases from `@JvmName` or Kotlin's accessor conventions.
+/// An unrenamed function already has its Java spelling, so it needs no alias.
 fn java_names(modifiers: &Modifiers<'_>, name: &str, is_property: bool) -> Vec<Name> {
     let [own, getter, setter] = modifiers.jvm_names;
     if !is_property {

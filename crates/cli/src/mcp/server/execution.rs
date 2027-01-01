@@ -48,10 +48,13 @@ pub(crate) fn search_work_should_stop() -> bool {
     })
 }
 
+/// Capture the current thread's cancellation flag before handing work to another thread.
 pub(crate) fn search_work_cancellation_token() -> Option<Arc<AtomicBool>> {
     SEARCH_WORK_CANCELLATION.with(|slot| slot.borrow().clone())
 }
 
+/// Install a request's flag for synchronous work, restoring the worker's previous flag
+/// even if the task unwinds. `None` temporarily disables cancellation checks.
 pub(crate) fn with_search_work_cancellation<T>(
     cancellation: Option<Arc<AtomicBool>>,
     task_fn: impl FnOnce() -> T,
@@ -293,7 +296,8 @@ impl FriggMcpServer {
         ToolExecutionFinalization::new(source_refs, normalized_workload)
     }
 
-    /// Installs or clears the CLI progress sink without changing MCP responses.
+    /// Set or clear the CLI progress sink for all sessions sharing this runtime.
+    /// Calls invoke the sink outside its lock, independently of MCP progress notifications.
     pub fn set_tool_call_display_sink(&self, sink: Option<ToolCallDisplaySink>) {
         *self
             .runtime_state

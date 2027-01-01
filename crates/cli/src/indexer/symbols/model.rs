@@ -98,7 +98,8 @@ impl SymbolKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Half-open byte range with one-based lines and byte columns.
+/// Half-open source range. Byte offsets are zero-based; lines and byte columns are
+/// one-based. The end line and column describe the exclusive `end_byte` position.
 pub struct SourceSpan {
     pub start_byte: usize,
     pub end_byte: usize,
@@ -158,7 +159,8 @@ impl<'de> Deserialize<'de> for StableSymbolId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// One extracted symbol with stable id, language, kind, and source location.
+/// An outline entry. Its span can cover the whole declaration, not just the name,
+/// so moving or resizing the declaration can change its stable id.
 pub struct SymbolDefinition {
     pub stable_id: StableSymbolId,
     pub language: SymbolLanguage,
@@ -204,7 +206,8 @@ pub enum StructuralQueryAnchorSelection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// One named tree-sitter capture within a structural query match.
+/// A named capture from either query engine. The excerpt is trimmed; the span
+/// retains the full range of the captured node.
 pub struct StructuralQueryCapture {
     pub name: String,
     pub span: SourceSpan,
@@ -212,7 +215,8 @@ pub struct StructuralQueryCapture {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// One structural query hit with anchor capture metadata and optional follow-up suggestions.
+/// A structural search row. Its span and excerpt describe the anchor capture,
+/// not the union of all captures in a grouped match.
 pub struct StructuralQueryMatch {
     pub span: SourceSpan,
     pub excerpt: String,
@@ -232,7 +236,8 @@ pub struct SyntaxTreeInspectionNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Focused syntax-tree neighborhood around one source location.
+/// Syntax neighborhood around a useful named node when available. `raw_focus`
+/// preserves the node at the cursor before promotion and is absent for root inspection.
 pub struct SyntaxTreeInspection {
     pub language: SymbolLanguage,
     pub focus: SyntaxTreeInspectionNode,
@@ -272,7 +277,8 @@ pub enum HeuristicReferenceEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// A possible reference inferred without a precise SCIP occurrence.
+/// A possible reference inferred without a precise SCIP occurrence. Lexical hits use
+/// one-based byte columns; a graph hint alone points at column one of the source symbol's line.
 pub struct HeuristicReference {
     pub repository_id: String,
     pub symbol_id: String,

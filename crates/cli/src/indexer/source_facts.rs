@@ -51,7 +51,8 @@ const BLADE_RELATION_KINDS: [BladeRelationKind; 5] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceFacts {
     pub(crate) symbols: Vec<SymbolDefinition>,
-    /// Absent for files without symbols: evidence only ever links symbols.
+    /// Only PHP and Blade files with symbols carry evidence. Individual references
+    /// can still lack an owner or a unique target.
     pub(crate) evidence: Option<SourceEvidence>,
     /// A zero-byte record distinguishes parser failure from successful extraction of no symbols.
     pub(crate) parser_gave_up: bool,
@@ -63,7 +64,8 @@ pub(crate) enum SourceEvidence {
     Blade(BladeSourceEvidence),
 }
 
-/// Evidence references symbols by position. Stable ids are recomputed on decode.
+/// Stores file-local symbol positions instead of stable ids so the decoder can
+/// reconstruct owners from the supplied identity path.
 #[derive(Serialize, Deserialize)]
 struct EncodedFacts<S> {
     symbols: Vec<(SymbolKind, S, [usize; 6])>,
@@ -114,6 +116,8 @@ pub(crate) fn is_source_facts_key(key: &str, content_digest: &str) -> bool {
 }
 
 impl SourceFacts {
+    /// Supply a repository-relative `identity_path` for PHP and Blade so evidence
+    /// can distinguish the symbols it refers to. Other outlines can defer id assignment.
     pub(crate) fn extract(
         language: SymbolLanguage,
         path: &Path,
@@ -253,7 +257,9 @@ impl SourceFacts {
             .map_err(|err| FriggError::Internal(format!("failed to encode source facts: {err}")))
     }
 
-    /// Returns `None` when the bytes are not facts this build wrote, so the caller parses the file.
+    /// The caller checks the content key and supplies the identity path for evidence.
+    /// Invalid encodings or symbol positions return `None` for reparsing; an empty
+    /// record is a cached parser failure, not a miss.
     pub(crate) fn decode(
         bytes: &[u8],
         language: SymbolLanguage,
@@ -442,7 +448,8 @@ impl StoredSourceFacts {
             .then(|| Storage::new(db_path).open_session().ok())?
     }
 
-    /// Files that define a symbol with exactly this name, as the last index run saw them.
+    /// Candidate files by exact stored name. This lookup does not check whether
+    /// the source or extractor has changed since indexing.
     pub(crate) fn files_that_define(&self, name: &str) -> impl Iterator<Item = &str> {
         self.0.values().filter_map(move |record| {
             let facts = serde_json::from_slice::<EncodedFacts<String>>(&record.facts).ok()?;

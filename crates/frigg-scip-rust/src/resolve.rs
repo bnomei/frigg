@@ -1,4 +1,6 @@
-//! Per-file Rust references from signatures, attributes, bodies and macro expansions.
+//! Merge Rust definitions and references from signatures, attributes, bodies and
+//! macro expansions by source span. A fallback scan catches names that semantic
+//! resolution missed, including identifiers in opaque macro arguments.
 
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -381,6 +383,8 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                             references.push((span, self.not_understood(text, span)));
                         }
                     }
+                    // In shorthand `S { x }`, the field and local share a span.
+                    // One can stay resolved even when the other is open.
                     _ if has_open && !matches!(target, Target::Field(..) | Target::Local(_)) => {}
                     _ => references.push((span, target)),
                 }

@@ -246,7 +246,8 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             }
             let mut next = std::mem::take(&mut self.next_heads);
             if pass + 1 == MAX_PASSES {
-                // Widen unstable loop heads before the final pass.
+                // Widen loop heads before the final pass: later iterations may
+                // introduce receiver types that would change a link.
                 for binding in next.values_mut().flatten() {
                     binding.ty = self.join(binding.ty, Ty::UNKNOWN);
                 }
@@ -1289,6 +1290,8 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             let own = self.infer.view.own_type(class, Form::Instance);
             found = self.infer.attribute(own, key);
         }
+        // A local write can narrow the value of `obj.field` without changing
+        // which declaration the `field` token refers to.
         self.link_attribute(at, name, found);
         match chain.and_then(|chain| self.held(chain)) {
             Some(known) if !self.is_exhausted() => known.ty,

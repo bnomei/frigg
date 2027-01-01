@@ -1,3 +1,6 @@
+//! Recovery for generated JVM names. Gradle catalogs, Android resources, and protobuf
+//! schemas can guide a follow-up search without defining the Kotlin symbol itself.
+
 use super::*;
 
 #[test]

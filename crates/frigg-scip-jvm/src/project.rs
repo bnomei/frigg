@@ -1,4 +1,8 @@
 //! Project-wide declaration index, source-set visibility and incremental queries.
+//!
+//! Java and Kotlin spellings share a declaration key. Member lookup filters aliases
+//! by the caller's language, so a Java getter can answer a Kotlin property query
+//! without creating a second declaration.
 
 use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
@@ -884,7 +888,7 @@ enum Use {
     Both,
     /// Only the language that declares it, because `@JvmName` gives it another name for Java.
     Own,
-    /// Only the other JVM language.
+    /// The other language's spelling. Kotlin overrides can retain a Java property alias.
     Other,
 }
 
@@ -1575,7 +1579,8 @@ impl Project {
         found
     }
 
-    /// Type-dependent queries return no answer until the corresponding types are resolved.
+    /// A type query can return `None` until its declaration is resolved. `Open` means
+    /// ambiguous or incomplete lookup; `Cut` means a limit stopped the search.
     pub(crate) fn answer<'p>(&'p self, question: &Question, budget: &Budget) -> Option<Answer<'p>> {
         Some(match question {
             Question::File(path) => Answer::File(Own {
@@ -2174,8 +2179,8 @@ impl Adder<'_> {
             _ => owner,
         };
         if let Some(owner) = finder {
-            // Java knows a function only by its other name. A property is found by both, because
-            // Java can see its field.
+            // `@JvmName` replaces a function's Java spelling. Accessor names supplement
+            // a property's spelling because Java may also see its field.
             let others = &more.other_names;
             let is_renamed = facts.language == Language::Kotlin
                 && member.kind == MemberKind::Method

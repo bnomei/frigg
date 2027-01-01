@@ -1,4 +1,6 @@
 //! Lexical bindings, shadowing and recovery from ambiguous declarations in Go functions.
+//! An unclear binding still shadows outer names. Only an absent binding lets lookup
+//! continue to file imports and package declarations.
 
 use rustc_hash::FxHashMap;
 

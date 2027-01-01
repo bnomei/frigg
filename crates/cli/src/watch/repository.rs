@@ -120,6 +120,8 @@ pub(super) struct StartupRefreshStatus {
     pub refresh_class: Option<WatchRefreshClass>,
 }
 
+/// Stale projection heads take priority over missing embeddings, even when
+/// the manifest still matches the working tree.
 pub(super) fn startup_refresh_status(
     repository: &WatchedRepository,
     semantic_runtime: &SemanticRuntimeConfig,
@@ -184,6 +186,7 @@ pub(super) fn startup_refresh_status(
     })
 }
 
+/// Routes an event under nested watch roots to the deepest matching repository.
 pub(super) fn repository_for_path<'a>(
     repositories: impl IntoIterator<Item = &'a WatchedRepository>,
     path: &Path,

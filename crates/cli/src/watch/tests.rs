@@ -1,5 +1,5 @@
-//! Watch scheduling, cache invalidation and filesystem-driven refresh tests.
 #![allow(clippy::panic)]
+//! Watch scheduling, cache invalidation and filesystem-driven refresh tests.
 
 use std::collections::BTreeSet;
 use std::fs;

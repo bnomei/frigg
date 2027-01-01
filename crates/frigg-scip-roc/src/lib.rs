@@ -2,6 +2,9 @@
 //!
 //! File-local type inference guides method, field and tag lookup. A method call can
 //! resolve even with an unknown receiver if there is only one possible target.
+//!
+//! The resolver, symbol outlines and call classification share [`recover_legacy_tree`]
+//! so they agree on source spans even when the grammar loses a declaration.
 
 mod code;
 mod facts;

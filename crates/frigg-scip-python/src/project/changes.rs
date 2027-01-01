@@ -1,5 +1,6 @@
-//! Computes transitive attribute writes before Python type inference. Calls match by name
-//! alone, so a method call includes every project definition with the same spelling.
+//! Computes which tracked Python attributes a call can invalidate through transitive writes.
+//! Receiver types are not yet available, so a method call includes every project definition
+//! with the same spelling.
 
 use std::collections::hash_map::Entry;
 

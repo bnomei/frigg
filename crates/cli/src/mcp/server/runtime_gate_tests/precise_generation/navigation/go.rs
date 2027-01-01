@@ -1,3 +1,6 @@
+//! Go call hierarchy and reference coverage across build variants, interface dispatch,
+//! and expressions that look like calls but only name a type or function value.
+
 use super::*;
 
 #[test]

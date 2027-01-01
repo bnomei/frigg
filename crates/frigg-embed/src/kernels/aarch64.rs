@@ -7,6 +7,8 @@ use super::kernels;
 
 pub(super) struct Neon;
 
+// SAFETY: the NEON kernel runs with `neon` enabled. Its callers supply four
+// readable or writable floats per load or store, without extra alignment.
 impl Simd for Neon {
     type Vector = float32x4_t;
     const LANES: usize = 4;

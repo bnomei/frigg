@@ -234,7 +234,8 @@ impl SemanticRuntimeConfig {
         Ok(())
     }
 
-    /// Trimmed configured model, or the provider default when model is unset.
+    /// Trim the configured model. Only an absent value selects the provider default;
+    /// an explicitly blank model returns `None` and fails validation when enabled.
     pub fn normalized_model(&self) -> Option<&str> {
         match self.model.as_deref() {
             Some(model) => {
@@ -274,6 +275,7 @@ impl SemanticRuntimeConfig {
     }
 
     /// Check configuration and nonblank credentials without contacting the provider.
+    /// Enabled providers must pass these checks even when `strict_mode` is off.
     pub fn validate_startup(
         &self,
         credentials: &SemanticRuntimeCredentials,

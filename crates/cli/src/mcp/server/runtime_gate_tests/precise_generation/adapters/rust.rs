@@ -1,3 +1,5 @@
+//! The `rust-analyzer scip` fixture returns the index on stdout, not in a workspace file.
+
 use super::*;
 
 #[test]

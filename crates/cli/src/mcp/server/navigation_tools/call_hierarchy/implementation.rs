@@ -1,4 +1,7 @@
-//! Implementation and call hierarchy queries using SCIP, Rust facts, and language heuristics.
+//! Find implementations, callers and callees of a selected navigation target.
+//! SCIP relationships can link implementations directly, but call hierarchy rows
+//! require a source occurrence classified as a call. Implementation and caller
+//! queries can reuse the impact bundle's selection.
 
 use super::*;
 use crate::graph::PreciseRange;
@@ -29,7 +32,9 @@ impl FriggMcpServer {
             .await
     }
 
-    /// Reuse the impact bundle's selected target when supplied.
+    /// Prefer explicit SCIP relationships, then references inside Rust `impl` blocks,
+    /// then heuristic declarations. Return the first nonempty set rather than merging
+    /// these sources for the same target.
     pub(in crate::mcp::server) async fn find_implementations_for_resolved_target_impl(
         &self,
         params: FindImplementationsParams,
@@ -409,7 +414,9 @@ impl FriggMcpServer {
         ))
     }
 
-    /// Reuse the impact bundle's selected target when supplied.
+    /// Find call sites in the selected repository, including uses of an external
+    /// symbol when the index supplies a shared identity. Resolver guesses follow
+    /// indexed calls and retain heuristic precision.
     pub(in crate::mcp::server) async fn incoming_calls_for_resolved_target_impl(
         &self,
         params: IncomingCallsParams,
@@ -940,6 +947,8 @@ impl FriggMcpServer {
         .then(|| Self::symbol_candidate(corpus, body.clone(), target.candidate.rank))
     }
 
+    /// Report provisional edges from the selected body. The result can be partial
+    /// because calls lack targets or because returned targets are tentative.
     pub(in crate::mcp::server) async fn outgoing_calls_impl(
         &self,
         mut params: OutgoingCallsParams,
@@ -1260,8 +1269,9 @@ impl FriggMcpServer {
                     }));
                 }
 
-                // Ruling out outgoing calls requires a known body span and no unresolved calls.
-                // An indexed variable alone does not identify the body of its value.
+                // A precise empty result needs a callable outline and no known open calls.
+                // External indexes can lack an open-call count. A variable alone does
+                // not identify the body of its value.
                 if precise_coverage == PreciseCoverageMode::Full
                     && !precise_targets.is_empty()
                     && callable_outline

@@ -28,6 +28,7 @@ use skill_install::{
 use targets::select_targets;
 
 /// Build plans for every workspace before applying edits. `--check` and `--dry-run` never write.
+/// Both fail on plan errors; only `--check` fails on pending changes alone.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_adopt_command_with_output(
     config: &FriggConfig,
@@ -175,6 +176,7 @@ pub(crate) fn run_adopt_command_with_output(
     }
 
     let writes = apply_plan_entries(&plan, policy, uninstall, force, mcp_server_url, hook_mode)?;
+    // A failed skill install cannot roll back project edits or earlier skill installs.
     let skill_writes = apply_skill_plans(&skill_plans)?;
     output.summary_event(
         adopt_level_for_status(status),
@@ -381,6 +383,7 @@ fn build_skill_plans(
 
     let home = resolve_home_dir();
     let mut plans = Vec::new();
+    // Multiple workspace roots can select the same personal skills directory.
     let mut seen_dests = std::collections::BTreeSet::new();
 
     for repo in config.repositories() {
@@ -721,6 +724,7 @@ fn apply_plan_entries(
             continue;
         }
 
+        // The plan selects targets, not file contents. Recheck containment and merge against disk.
         let entry_edit = (|| -> Result<(PathBuf, AdoptApplyEdit), Box<dyn Error>> {
             let contents = read_existing_target_contents(&entry.root, entry.target)?;
             let write_path = resolve_entry_write_path(entry)?;

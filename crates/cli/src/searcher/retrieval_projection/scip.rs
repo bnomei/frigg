@@ -65,6 +65,8 @@ struct PreparedScipProjectionContext<'a> {
     definitions_by_symbol: BTreeMap<String, (PreciseSymbolRecord, PreciseOccurrenceRecord, u64)>,
 }
 
+/// Document and time limits apply per artifact, unlike the shared input byte budget.
+/// One failed import does not prevent other artifacts from supplying evidence.
 fn prepare_scip_projection_context<'a>(
     repository_id: &'a str,
     scip_artifacts: Vec<ScipArtifactInput>,

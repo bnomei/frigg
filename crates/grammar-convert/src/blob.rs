@@ -1,4 +1,5 @@
-//! Encodes a [`Grammar`] in the `tables.bin` format consumed by `frigg-syntax-tables`.
+//! Encodes a [`Grammar`] as `tables.bin` for `frigg-syntax-tables`. Its decoder
+//! reads sections in order and borrows fixed-width records directly from the blob.
 
 use crate::Result;
 use crate::grammar::{Grammar, ParseAction};
@@ -130,6 +131,8 @@ pub(crate) fn write_tables(grammar: &Grammar) -> Result<Vec<u8>> {
     Ok(out.0)
 }
 
+/// Headers and actions share the eight-byte `ParseActionEntry` layout so C's
+/// action-list indices still address the same records after conversion.
 fn encode_action(action: ParseAction) -> [u8; 8] {
     let record = |kind: u8, a: u8, b: u16, c: u16, d: u16| {
         let ([b0, b1], [c0, c1], [d0, d1]) = (b.to_le_bytes(), c.to_le_bytes(), d.to_le_bytes());

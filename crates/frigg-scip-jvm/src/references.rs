@@ -1,4 +1,6 @@
-//! References to functions and properties, as in `on::name`.
+//! Resolves Java and Kotlin callable references against an expected function type.
+//! An unbound reference such as `Type::method` takes the instance as its first input;
+//! `value::method` already supplies it. Constructor references also use this lookup.
 
 use frigg_scip::{Key, Name};
 
@@ -352,7 +354,8 @@ impl<'p> Coder<'_, '_, 'p> {
         groups
     }
 
-    /// Possible Kotlin callable signatures, or `None` for an incomplete candidate set.
+    /// Preview Kotlin signatures before selecting the enclosing call's overload.
+    /// Return `None` rather than let an incomplete set rule out a compatible overload.
     pub(super) fn behind(&self, id: ExprId) -> Option<Vec<Behind>> {
         let code = self.code();
         let (Some(Expr::Reference { on, name, .. }), true) =
@@ -711,6 +714,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 Some(only) => self.say_reference(name, front, &only, group.doubt, shape),
                 None => {
                     self.not_found(name, true);
+                    // An unresolved target need not erase a function type shared by all rivals.
                     let first = self.type_of(kept[0].key);
                     let is_same = kept[1..]
                         .iter()

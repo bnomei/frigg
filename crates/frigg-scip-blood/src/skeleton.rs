@@ -5,9 +5,12 @@ use std::ops::Range;
 
 use frigg_syntax::{Parser, Tree};
 
-/// Parses declarations with a Blood [`crate::parser`], masking bodies without shifting
-/// source positions. Falls back to the full source on scan failure or syntax errors.
-/// Use a full parse for references inside functions and tests.
+/// Parses declarations with a Blood [`crate::parser`], masking bodies without
+/// shifting source positions. Call `parser.parse(source)` directly for references
+/// inside functions and tests.
+///
+/// A failed scan or syntax error in the masked tree triggers a full parse, which
+/// may still contain errors. `None` means the parser's hard size limit was exceeded.
 pub fn parse_blood_declarations(parser: &mut Parser, source: &str) -> Option<Tree> {
     if let Some(skeleton) = skeleton(source.as_bytes()) {
         let tree = parser.parse(&skeleton)?;

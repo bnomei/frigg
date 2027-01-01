@@ -1,12 +1,13 @@
-//! Path-witness facts: projection-backed recall signals merged with live path detection and
-//! query overlap for path witness scoring rules.
+//! Path-witness recall uses projected terms and config flags but classifies test and
+//! example support from the path, even when the stored flags are stale.
 
 use super::super::super::intent::HybridRankingIntent;
 use super::super::super::path_witness_projection::StoredPathWitnessProjection;
 use super::super::super::surfaces::HybridSourceClass;
 use super::{PolicyQueryContext, SharedIntentFacts};
 
-/// Facts for path-witness recall rules from projection, live path shape, and query overlap.
+/// Eligibility and scoring signals for one path. Test support counts as `Tests` for
+/// recall regardless of the source class used during selection.
 pub(crate) struct PathWitnessFacts {
     pub(crate) path_overlap: usize,
     pub(crate) specific_path_overlap: usize,

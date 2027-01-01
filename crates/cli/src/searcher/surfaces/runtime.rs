@@ -1,7 +1,5 @@
-//! Language-specific runtime entrypoint and UI surface predicates.
-//!
-//! Detects executable entrypoints and framework runtime modules used by path-witness recall and
-//! graph-channel anchor selection.
+//! Identify likely entrypoints, UI modules and build workflows from repository paths.
+//! These ranking hints include library roots and do not require an executable declaration.
 
 use std::path::Path;
 

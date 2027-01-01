@@ -1,4 +1,5 @@
-//! Hard-pack ranking traces for comparing channel hits, policy scores, and witness repairs offline.
+//! Manual hard-pack traces compare lexical and path-witness hits with final hybrid rankings.
+//! The harness replays selection rules in result order rather than recording selection decisions.
 
 use serde::Serialize;
 

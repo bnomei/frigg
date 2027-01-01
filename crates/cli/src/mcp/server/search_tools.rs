@@ -49,6 +49,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Propagates measurement errors only when the caller requested response metadata.
+    /// Logging and the tool-call display are best effort.
     pub(super) fn context_efficiency_metadata_for_tool_observers(
         &self,
         execution_context: &ReadOnlyToolExecutionContext,
@@ -122,6 +124,8 @@ impl FriggMcpServer {
         rounded.min(u128::from(u64::MAX)) as u64
     }
 
+    /// Compares returned source bytes with both the matched files and the indexed corpus.
+    /// Savings can be negative when several excerpts repeat the same source lines.
     pub(super) fn finalize_context_efficiency_metadata(
         mut metadata: ContextEfficiencyMetadata,
     ) -> ContextEfficiencyMetadata {
@@ -157,6 +161,8 @@ impl FriggMcpServer {
         metadata
     }
 
+    /// Logs the same call-wide metrics in each workspace, paired with its own snapshot ID
+    /// when available. Log failures do not change the tool result.
     pub(crate) fn append_context_efficiency_log_for_workspaces(
         &self,
         tool_name: &str,
@@ -235,6 +241,8 @@ impl FriggMcpServer {
         })
     }
 
+    /// Converts the server's cache freshness basis for response diagnostics.
+    /// Panics if the internal JSON no longer matches the response schema.
     pub(super) fn response_freshness_basis_metadata(
         freshness_basis: &Value,
     ) -> ResponseFreshnessBasisMetadata {
@@ -261,11 +269,13 @@ impl FriggMcpServer {
                     path,
                 )
             });
+            // A live-only path has no known file size. Credit no savings for that path.
             total = total.saturating_add(known_file_bytes.unwrap_or(*returned_source_bytes));
         }
         Some(total)
     }
 
+    /// Counts bytes from the presented page, but reports the search-wide occurrence count.
     pub(super) fn search_text_context_efficiency_metadata(
         workspaces: &[AttachedWorkspace],
         matches: &[TextMatch],
@@ -348,6 +358,7 @@ impl FriggMcpServer {
         ))
     }
 
+    /// Estimates excerpt bytes before hybrid presentation clips lines and adds ellipses.
     pub(super) fn search_hybrid_context_efficiency_metadata(
         workspaces: &[AttachedWorkspace],
         matches: &[SearchHybridMatch],

@@ -1,10 +1,12 @@
-//! Rattle grammar tables. The inherited Rust tokens keep their scanner order.
 #![forbid(unsafe_code)]
+//! Rattle grammar tables and proof scanner extending Frigg's Rust grammar.
+//! The inherited Rust tokens keep their scanner order; `proof_text` comes last.
 
 use std::sync::LazyLock;
 
 use frigg_syntax_tables::{ExternalScanner, LanguageFn, LanguageTables, Lexer};
 
+/// Keeps proof bodies opaque so queries for executable code skip calls inside proofs.
 pub const LANGUAGE: LanguageFn = LanguageFn::from_fn(|| &TABLES);
 
 static TABLES: LazyLock<LanguageTables> = LazyLock::new(|| {

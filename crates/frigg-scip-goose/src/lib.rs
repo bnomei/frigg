@@ -1,9 +1,8 @@
-//! SCIP name resolution for Goose (specification §§7.1, 7.5 and 11.1).
-//!
-//! Imports make declarations visible program-wide. A single target in a shared file
-//! requires agreement across the programs that include it. For overload selection,
-//! `x.f()` passes the receiver `x` as the first argument of `f`.
 #![forbid(unsafe_code)]
+//! Goose SCIP name resolution (specification §§7.1, 7.5 and 11.1). Imports apply
+//! program-wide. Conflicting targets across programs keep shared references open.
+//! In `x.f()`, `x` is the first argument for overload selection. If its type
+//! belongs to a named namespace, project lookup starts there.
 
 mod builtins;
 mod calls;
@@ -21,7 +20,9 @@ use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 use facts::Facts;
 use project::{Answer, Project, Question};
 
-/// Indexes `.goose` sources against the bundled standard library with [`frigg_scip::update`].
+/// Indexes `.goose` sources with [`frigg_scip::update`]. Standard library imports
+/// prefer a uniquely identified repository copy over the bundled sources, which
+/// supply declarations without producing documents.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Goose;
 

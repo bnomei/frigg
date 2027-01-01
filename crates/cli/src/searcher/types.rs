@@ -321,9 +321,11 @@ pub type HybridDocumentRef = EvidenceDocumentRef;
 pub type HybridChannelHit = EvidenceHit;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-/// Relative influence assigned to each hybrid retrieval channel before result diversification.
+/// Multipliers for fusion, not switches for running channels. Validation does not
+/// rescale the weights to sum to one.
 pub struct HybridChannelWeights {
-    /// Weight applied to lexical and path-witness family scores.
+    /// Text gets the full weight without a positive witness score. Otherwise the
+    /// split is 70% text and 30% path witness, even for a witness-only anchor.
     pub lexical: f32,
     /// Weight applied to graph expansion hits.
     pub graph: f32,
@@ -368,7 +370,7 @@ pub struct SearchHybridQuery {
     pub limit: usize,
     /// Relative channel weights validated before ranker fusion.
     pub weights: HybridChannelWeights,
-    /// Explicit semantic on/off override; defaults to runtime configuration when unset.
+    /// `Some(false)` opts out. Requesting semantics cannot enable a disabled runtime.
     pub semantic: Option<bool>,
 }
 
@@ -386,13 +388,14 @@ pub struct HybridExecutionNote {
     pub semantic_status: HybridSemanticStatus,
     /// Disabled or degraded reason when semantic recall did not run cleanly.
     pub semantic_reason: Option<String>,
-    /// Semantic candidates considered before relative score retention.
+    /// Eligible chunks before relative score retention.
     pub semantic_candidate_count: usize,
-    /// Semantic hit count reported by the channel, in documents rather than chunks.
+    /// Final documents with semantic hits, not the number of retained chunks.
     pub semantic_hit_count: usize,
     /// Distinct repository paths shared by semantic hits and final matches.
     pub semantic_match_count: usize,
-    /// True for non-OK semantic health or zero reported semantic hits.
+    /// True for non-OK health or no reported semantic hits. The guardrails make
+    /// their own decision using hits before fusion, not this final overlap.
     pub lexical_only_mode: bool,
     /// Lexical backend used while seeding hybrid channels.
     pub lexical_backend: Option<SearchLexicalBackend>,
@@ -426,7 +429,8 @@ pub struct SearchHybridExecutionOutput {
     pub(crate) omits_files: bool,
     /// Indexed path classifications used for ranking and guardrails.
     pub(crate) path_facts: StoredPathFacts,
-    /// Pre-diversification ranked anchors retained for inspection and tooling.
+    /// Anchor pool before document grouping. Backfill and guardrails can return
+    /// files outside this pool.
     pub ranked_anchors: Vec<HybridRankedEvidence>,
     #[allow(dead_code)]
     pub(crate) coverage_grouped_pool: Vec<HybridRankedEvidence>,
@@ -443,15 +447,17 @@ pub struct SearchHybridExecutionOutput {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-/// Ranked anchor with per-channel scores and provenance for the represented evidence.
+/// Evidence for one anchor or a grouped document. After grouping, the location and
+/// excerpt represent one anchor but scores and provenance can include others in the file.
 pub struct HybridRankedEvidence {
     /// Repository and path identity for the matched document.
     pub document: HybridDocumentRef,
-    /// Line- or symbol-scoped anchor within the document.
+    /// Text span, path witness, symbol, or semantic chunk within the document.
     pub anchor: EvidenceAnchor,
-    /// Excerpt chosen from the highest-priority contributing channel.
+    /// Text shown for the representative anchor.
     pub excerpt: Arc<str>,
-    /// Weighted blend of channel scores after policy multipliers.
+    /// Weighted channel blend, not the selection score or final sort key. Witnesses
+    /// inserted directly by guardrails can carry their raw score instead.
     pub blended_score: f32,
     /// Lexical manifest channel contribution.
     pub lexical_score: f32,

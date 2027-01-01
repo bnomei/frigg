@@ -949,6 +949,7 @@ impl<'a> Lowerer<'a> {
     /// Bitmask of names the condition can narrow.
     fn names_in(&self, expr: u32, depth: u32) -> u64 {
         if depth > 40 {
+            // A missing bit would make narrowing skip a potentially relevant fact.
             return u64::MAX;
         }
         let Some(expr) = self.unit.exprs.get(expr as usize) else {

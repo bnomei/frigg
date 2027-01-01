@@ -404,7 +404,8 @@ impl FriggMcpServer {
             .any(|path| dirty.contains(path))
     }
 
-    /// The callback holds both write locks. It must not register or release a session.
+    /// The callback holds the registry write lock, then the session cache write lock.
+    /// Registering or releasing a session here would reacquire the registry lock.
     fn for_each_session_result_handle_cache(
         &self,
         mut f: impl FnMut(&mut SessionResultHandleCache),

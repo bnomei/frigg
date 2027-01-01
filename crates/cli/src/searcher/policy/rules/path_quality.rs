@@ -1,4 +1,5 @@
-//! Path-quality multipliers apply in fixed stage order, with penalties last.
+//! Path-quality boosts and penalties compound across matching intents. The shared
+//! penalties run after the intent-specific multipliers.
 
 use super::super::facts::PathQualityFacts;
 use super::super::kernel::PolicyProgram;
@@ -21,7 +22,8 @@ mod runtime;
 #[path = "path_quality/runtime_config.rs"]
 mod runtime_config;
 
-/// Evaluate all path-quality rule sets; optionally record a per-rule trace.
+/// Return the multiplier relative to the unadjusted evidence score, including the
+/// path's base multiplier even when no rule applies.
 pub(crate) fn evaluate(ctx: &PathQualityFacts, trace: bool) -> PolicyEvaluation {
     let mut program = PolicyProgram::with_optional_trace(ctx.base_multiplier, trace);
     docs_contracts::apply(&mut program, ctx);

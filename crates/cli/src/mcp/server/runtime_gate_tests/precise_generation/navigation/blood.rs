@@ -1,3 +1,6 @@
+//! Blood navigation distinguishes bindings from literal text and uses reference targets
+//! to tell a field from a local at the same shorthand position.
+
 use super::*;
 
 #[test]

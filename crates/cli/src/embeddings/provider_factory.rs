@@ -30,10 +30,12 @@ use super::{
 pub enum LocalArtifactPolicy {
     /// Fail construction unless artifacts are already prepared on disk.
     RequirePrepared,
-    /// Download/prepare missing local model artifacts before constructing the provider.
+    /// Allow a network download if no complete snapshot exists.
     AllowPreparation,
 }
 
+/// Selects a shared embedding provider. The artifact policy governs construction
+/// only and does not partition the cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticEmbeddingProviderFactoryConfig<'a> {
     pub provider: SemanticRuntimeProvider,

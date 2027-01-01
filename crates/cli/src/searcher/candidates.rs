@@ -59,7 +59,8 @@ pub(super) struct ListedFiles {
 }
 
 impl ListedFiles {
-    /// `files` has each file once.
+    /// Sort a duplicate-free digest list while preserving its original positions
+    /// for later file-state checks.
     pub(super) fn new(root: &Path, files: &[FileMetadataDigest]) -> Self {
         let files = files.iter().zip(0..);
         let mut files = files
@@ -81,7 +82,7 @@ impl ListedFiles {
         }
     }
 
-    /// Text search normally skips hidden files. This depends only on the paths in the list.
+    /// Cache the visible subset by path. Query-specific filters apply to the returned list.
     pub(super) fn candidates(&self, include_hidden: bool) -> SearchCandidateFiles {
         if include_hidden {
             return Arc::clone(&self.files);
@@ -261,6 +262,8 @@ pub(super) fn hidden_workflow_candidates_for_repository(
     file_candidates
 }
 
+/// Hybrid build and config intent can add root artifacts regardless of language
+/// or hidden-path filters. The lexical supplement below applies both filters.
 pub(super) fn root_scoped_runtime_config_candidates_for_repository(
     repository_id: &str,
     root: &Path,

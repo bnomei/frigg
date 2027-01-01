@@ -63,7 +63,7 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
             ["src/old_units.rs", "src/units.rs"].contains(&definition),
             "limit {limit}: {files:?}"
         );
-        // A second definition does not push down a file that ranks higher.
+        // Only one definition per name gets priority over the higher-ranked caller.
         if limit > 1 {
             assert_eq!(files[1], "src/chart.rs", "limit {limit}: {files:?}");
         }

@@ -176,8 +176,9 @@ pub(crate) struct GooseTargets {
     pub(crate) overload_names: HashMap<usize, Point>,
 }
 
-/// Keep equally compatible overloads in the nearest scope. Non-code text and
-/// contextual keywords must not fall back to the enclosing declaration.
+/// Keeps equally compatible overloads in the nearest scope at a zero-based byte offset.
+/// Empty results allow fallback to the enclosing declaration. `Err` identifies
+/// non-code text or a contextual keyword where that fallback would be misleading.
 pub(crate) fn goose_symbols_at(
     symbols: GooseSymbols<'_>,
     path: &Path,

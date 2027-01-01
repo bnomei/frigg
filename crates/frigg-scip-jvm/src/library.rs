@@ -98,7 +98,8 @@ pub(crate) const FILES: &[(&str, &str)] = files![
     "rikka/recyclerview.java",
 ];
 
-/// Tests word presence, not whether the library declares the name.
+/// Check for a word anywhere in the bundled signatures. A match suppresses
+/// speculative project links but does not establish a library declaration.
 pub fn is_library_name(name: &str) -> bool {
     static WORDS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
         let is_end = |char: char| !(char.is_alphanumeric() || char == '_');

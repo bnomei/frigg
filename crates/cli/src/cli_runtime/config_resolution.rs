@@ -1,4 +1,5 @@
-//! Resolve workspace and transport defaults before applying command-specific CLI flags.
+//! Resolve workspace, watch, and search settings for each command. Clap gives explicit flags
+//! precedence over their environment variables; unset options inherit command and transport defaults.
 
 use std::error::Error;
 use std::io;
@@ -76,7 +77,7 @@ pub(crate) fn resolve_startup_config(
     Ok(config)
 }
 
-/// Default to the local provider only when semantic search is enabled.
+/// A provider alone does not enable semantic search. When enabled, the default is `local`.
 pub(crate) fn resolve_semantic_runtime_config(cli: &Cli) -> SemanticRuntimeConfig {
     let enabled = cli.semantic_runtime_enabled.unwrap_or(false);
     SemanticRuntimeConfig {

@@ -1,3 +1,6 @@
+//! Navigation in partially indexed workspaces. A matching name elsewhere in SCIP
+//! does not establish coverage at the requested location.
+
 use super::*;
 
 const WITHOUT_TYPESCRIPT: &str = r#"{"precise": {"disabled_generators": ["typescript"]}}"#;

@@ -72,6 +72,8 @@ pub trait Language: Sync + Sized {
     /// Shared lookup data built from all declarations.
     type Project: Sync;
     /// Persisted lookup request. Use [`stored!`] with stable [`Name`] and [`Key`] values.
+    /// Equality must agree with the encoded bytes: files cache by value, workers share
+    /// fingerprints by encoding.
     type Question: Stored + Clone + Eq + Hash + Send + Sync;
     /// Complete lookup result. Use [`written!`] and borrow project data for cheap clones.
     type Answer<'p>: Written + Clone;
@@ -109,10 +111,13 @@ pub trait Language: Sync + Sized {
         0
     }
 
-    /// Extracts declarations. `None` means unknown, not an empty file.
+    /// Extracts position-independent declarations. `None` means unknown, not an
+    /// empty file. An unchanged file can retain this result across runs.
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<Self::Facts>;
 
-    /// Builds project symbols from library sources followed by repository sources in path order.
+    /// Builds project symbols from bundled sources followed by repository sources
+    /// and manifests in path order. Identical paths and facts must yield identical
+    /// lookups: [`update`] can reuse answer fingerprints without calling [`Self::answer`].
     fn project(
         &self,
         sources: Vec<Source<Self::Facts>>,
@@ -120,8 +125,9 @@ pub trait Language: Sync + Sized {
         budget: &Budget,
     ) -> Self::Project;
 
-    /// Returns `None` for a missing result. The result and step cost must be independent
-    /// of query order. Precompute shared work in [`Self::project`].
+    /// Answers one dependency lookup. Return `None` for a miss; distinguish an unknown
+    /// scope from a miss if it could shadow another match. The result and step cost
+    /// must be independent of query order. Precompute shared work in [`Self::project`].
     fn answer<'p>(
         &self,
         project: &'p Self::Project,

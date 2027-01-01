@@ -1,5 +1,5 @@
-//! Post-selection guardrail pipeline: predicate-gated transforms repair the final result set
-//! after top-k selection using witness hits and the candidate pool.
+//! Post-selection guardrails recover missing witnesses from the grouped candidate pool
+//! and raw witness hits. Each repair sees the matches left by earlier rules.
 
 use std::cmp::Ordering;
 use std::path::Path;
@@ -187,6 +187,7 @@ const RULES: &[PostSelectionRule] = &[
         ]),
         apply_runtime_companion_test_ordering,
     ),
+    // Companion repairs can change which configs are present. Recheck coverage before sorting.
     PostSelectionRule::new(
         "post_selection.runtime_config_final",
         PolicyStage::PostSelectionRuntime,
@@ -237,7 +238,8 @@ const RULES: &[PostSelectionRule] = &[
     ),
 ];
 
-/// Apply predicate-gated post-selection guardrails in declaration order.
+/// Repair a nonempty selection in declaration order. Query predicates stay fixed
+/// even as the selected paths and their coverage change.
 pub(crate) fn apply(
     mut matches: Vec<HybridRankedEvidence>,
     ctx: &PostSelectionContext<'_>,

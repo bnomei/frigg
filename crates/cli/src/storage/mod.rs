@@ -1,5 +1,8 @@
 //! SQLite storage for the manifests, source facts, projections and semantic state
 //! shared by indexing, search and MCP processes.
+//!
+//! A manifest can commit before its projections or embeddings. Check the projection
+//! and semantic heads for snapshot coverage rather than assuming the latest manifest is ready.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -66,7 +69,7 @@ pub struct StorageRepositoryInspection {
     pub has_manifest: bool,
 }
 
-/// SQLite connection reused across one index pass to avoid per-phase open/schema probes.
+/// Shares a schema-checked connection across index phases, not a single transaction.
 #[derive(Debug)]
 pub(crate) struct StorageSession {
     db_path: PathBuf,

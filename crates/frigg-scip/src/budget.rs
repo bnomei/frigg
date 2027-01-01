@@ -30,7 +30,8 @@ impl Budget {
         Self::new(bytes.saturating_mul(100).saturating_add(2_000_000))
     }
 
-    /// Preserve the normal `left()` value until the file exceeds its own allowance.
+    /// Resolve without shared steps. Include the reserve in `left()` so answer-size
+    /// limits match a run with the shared pool until the file exceeds its allowance.
     pub(crate) fn for_text_alone(bytes: u64) -> Self {
         let whole = Self::for_text(bytes);
         let reserve = whole.left().saturating_sub(own_steps(bytes));

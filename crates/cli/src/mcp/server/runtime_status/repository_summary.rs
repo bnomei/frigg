@@ -1,8 +1,11 @@
-//! Combines storage, index, and precise generation status into MCP repository summaries.
+//! Repository summaries distinguish this session's adoption from runtime-wide adoption
+//! and watch lease counts. Public summaries inspect storage without computing index health.
 
 use super::*;
 
 impl FriggMcpServer {
+    /// Inspect the database without initializing it. `Ready` means the current schema
+    /// has a manifest under the public or legacy storage id, not that it matches disk.
     pub(in crate::mcp::server) fn workspace_storage_summary(
         workspace: &AttachedWorkspace,
     ) -> WorkspaceStorageSummary {

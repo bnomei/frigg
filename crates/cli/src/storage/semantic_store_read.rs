@@ -24,7 +24,8 @@ use crate::storage::{
 
 const SEMANTIC_CHUNK_ID_LOOKUP_BATCH_SIZE: usize = 500;
 
-/// Reusable SQLite read context for semantic head, vector, and payload queries.
+/// Reuses one SQLite connection, not a read transaction. The semantic head can
+/// advance between vector ranking and payload lookup.
 pub(crate) struct SemanticReadContext {
     conn: RequestConnection,
 }
@@ -372,7 +373,8 @@ impl Storage {
         })
     }
 
-    /// Loads full semantic records for selected chunk ids within one provider-model partition.
+    /// Loads chunks by ID for reuse within a provider-model partition. Each embedding
+    /// retains the snapshot ID from its last write, which can predate the current head.
     pub fn load_semantic_embeddings_for_repository_model_chunk_ids(
         &self,
         repository_id: &str,
@@ -824,6 +826,8 @@ fn load_semantic_vector_topk_for_repository_snapshot_model_on_connection(
     if matches.is_empty() {
         return Ok(Vec::new());
     }
+    // Recheck the head after the scan. Filtering on chunk snapshot IDs instead
+    // would discard unchanged chunks after an incremental advance.
     let allowed_chunk_ids = load_allowed_semantic_chunk_ids_for_snapshot_on_connection(
         conn,
         repository_id,

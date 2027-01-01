@@ -40,6 +40,8 @@ use super::super::super::{
     is_laravel_view_component_class_path,
 };
 
+/// Query-wide witness preferences, including implicit companion goals for entrypoint
+/// and runtime-config searches that do not explicitly request tests.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SharedIntentFacts {
     pub(crate) wants_docs: bool,
@@ -247,6 +249,7 @@ impl PolicyQueryContext {
     }
 }
 
+/// Query-independent file classification that a stored projection can reuse across searches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SharedPathFacts {
     pub(crate) class: HybridSourceClass,
@@ -387,6 +390,8 @@ impl SharedPathFacts {
             .is_some_and(|language| intent.prefers_symbol_language(language))
     }
 
+    /// Identify the workspace shared by source and test trees. For example, both
+    /// `packages/cli/src` and `packages/cli/tests` contribute `cli`, not `packages`.
     pub(crate) fn workspace_subtree_segments(path: &str) -> Vec<String> {
         let normalized = path.trim_start_matches("./");
         let parts = normalized
@@ -512,7 +517,7 @@ pub(crate) struct SelectionCoverageSnapshot {
     pub(crate) runtime_subtree_affinity: usize,
 }
 
-/// The coverage of one candidate, kept between picks.
+/// Coverage and runtime-anchor cursor for a single candidate in one selection run.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct CandidateCoverage {
     pub(crate) snapshot: SelectionCoverageSnapshot,

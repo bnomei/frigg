@@ -14,14 +14,23 @@
 //! candidate must share the file's constraint or match the default build. Multiple candidates
 //! require readable constraints and a unique unconditional or identically constrained match.
 //!
-//! Files starting with `_` or `.` are ignored. Only tests see test declarations in their
-//! package, but implementation searches include test methods and interfaces.
+//! Files starting with `_` or `.` are ignored. Only `_test.go` files see test declarations
+//! in their own package. An external test package `p_test` can also see exported test
+//! declarations in `p` in the same directory. Implementation searches include test methods
+//! and interfaces even for non-test files.
 //!
 //! Standard library imports prefer the repository's own `std` module over bundled declarations.
 //! Other imports prefer the importing module, workspace modules, local replacements (`go.work`
 //! before `go.mod`), the nearest `vendor` copy, then a matching repository module. Conflicting
 //! workspace replacements, ambiguous packages and unknown module paths leave imports open
 //! (unlinked). Outside a module, a path suffix match alone cannot identify a local package.
+//!
+//! # Type inference
+//!
+//! Selectors follow the receiver's static type, not the concrete values assigned to an
+//! interface. Calls use the declared results, substituting explicit and inferred type
+//! arguments. An external call that takes a project type may return it, so the result
+//! cannot be assumed external.
 //!
 //! # Ambiguity and incomplete source
 //!
@@ -59,8 +68,9 @@
 //! exclude interfaces unavailable in the type's build and implementations that rely on unknown
 //! external methods. Coverage for an interface and its matching methods is incomplete when an
 //! unknown signature component prevents proof, or when a project method matches and a missing
-//! embedding could supply the remaining exported methods. Interfaces list only their embedded
-//! interfaces.
+//! embedding could supply the remaining exported methods. Concrete types use the method
+//! set of `*T`, so a link does not imply that `T` alone implements the interface. Interfaces
+//! list only their embedded interfaces.
 
 use std::sync::LazyLock;
 

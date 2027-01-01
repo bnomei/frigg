@@ -33,7 +33,8 @@ use super::store::ManifestStore;
 
 type SemanticDelta = (ManifestDiff, Vec<String>, Vec<String>);
 
-/// Resolves semantic settings and credentials from the process environment.
+/// Indexes the workspace into SQLite using semantic settings and credentials from
+/// the process environment. When enabled, embeddings can send source excerpts to a provider.
 pub fn index_repository(
     repository_id: &str,
     workspace_root: &Path,
@@ -52,6 +53,9 @@ pub fn index_repository(
     )
 }
 
+/// Refreshes the manifest, retrieval projections and optional embeddings without
+/// watcher hints. The summary describes this run, not necessarily the latest snapshot
+/// if another indexer advanced the manifest during embedding.
 pub fn index_repository_with_runtime_config(
     repository_id: &str,
     workspace_root: &Path,
@@ -95,6 +99,7 @@ pub fn index_repository_with_runtime_config_and_plan_callback(
 }
 
 /// Dirty paths force rehashing in changed-only mode even if size and mtime match.
+/// Hints include directory descendants and do not limit the workspace walk.
 pub fn index_repository_with_runtime_config_and_dirty_paths(
     repository_id: &str,
     workspace_root: &Path,

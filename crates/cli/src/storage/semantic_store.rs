@@ -28,7 +28,8 @@ use semantic_store_support::{
 };
 
 impl Storage {
-    /// Replaces the live semantic corpus for a repository provider-model partition.
+    /// Replaces a repository's provider-model partition and its head in one transaction.
+    /// An empty `records` slice clears the partition but still marks the snapshot as covered.
     pub fn replace_semantic_embeddings_for_repository(
         &self,
         repository_id: &str,
@@ -50,7 +51,8 @@ impl Storage {
 
     #[allow(clippy::too_many_arguments)]
     /// Replaces embeddings for changed paths and removes deleted paths atomically with the
-    /// head update. A mismatched `previous_snapshot_id` requires a full rebuild.
+    /// head update. `previous_snapshot_id` must match the live head (`None` if absent).
+    /// A mismatch requires a full rebuild.
     pub fn advance_semantic_embeddings_for_repository(
         &self,
         repository_id: &str,

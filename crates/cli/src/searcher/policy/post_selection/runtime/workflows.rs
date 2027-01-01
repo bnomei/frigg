@@ -1,4 +1,5 @@
-//! CI and entrypoint build-workflow post-selection guardrails.
+//! Recover missing entrypoints, CI workflows, and operations scripts. A stronger build
+//! workflow takes the existing workflow's slot rather than crowding out another result.
 
 use super::*;
 

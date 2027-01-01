@@ -49,9 +49,10 @@ const SYMBOL_BYTES_PER_BYTE: usize = 64;
 const MAX_STATE_BYTES_PER_FILE: u64 = 64 << 10;
 const MAX_STATE_BYTES_PER_BYTE: u64 = 64;
 
-/// Blood implements [`Resolver`] directly, with its own incremental state and work limits.
-/// `package.blood` establishes a package root and gets a document for its entry point.
-/// `workspace.blood` and paths over 512 bytes are skipped.
+/// Indexes Blood sources with a two-pass incremental [`Resolver`]. The nearest
+/// `package.blood` sets the package for name lookup and symbol identity. The
+/// manifest gets a document for its entry point, but `workspace.blood` and
+/// paths over 512 bytes are skipped.
 pub struct Blood;
 
 impl Resolver for Blood {
@@ -469,6 +470,8 @@ fn resolve_source<'e>(
     let names = parse(&text, |text, root| {
         resolve_file(&view, text, root, is_manifest)
     })?;
+    // Building symbols also records dependencies, such as whether a repeated
+    // name needs its file path. Finalize the fingerprint only after emission.
     let document = document(project, &view, &names, text.len());
     let is_unfinished = names.is_unfinished || document.is_none();
     let document = document.unwrap_or_else(|| encoded(&project.file(file).path, &[], &[]));

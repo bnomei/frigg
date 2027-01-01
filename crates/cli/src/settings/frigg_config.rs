@@ -57,6 +57,7 @@ impl FriggConfig {
     }
 
     /// Validate each root as a path in a Git workspace, defaulting to `.` for an empty list.
+    /// A `.git` marker in an ancestor suffices; the supplied path remains the workspace root.
     pub fn from_workspace_roots(workspace_roots: Vec<PathBuf>) -> FriggResult<Self> {
         Self::from_workspace_roots_with_mode(workspace_roots, true)
     }

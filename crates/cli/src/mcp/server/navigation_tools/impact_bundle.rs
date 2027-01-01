@@ -1,4 +1,6 @@
-//! `impact_bundle` combines symbols, references, callers, implementations, and test mentions.
+//! Build an `impact_bundle` around one selected symbol and its repository.
+//! References, callers and implementations share a SCIP graph. Test mentions are
+//! literal text matches and do not establish that a test calls the selected symbol.
 
 use super::*;
 use crate::mcp::server::navigation_precise::KOTLIN_DELEGATE_CHECK;
@@ -112,6 +114,8 @@ impl FriggMcpServer {
         })
     }
 
+    /// Apply the path class to name lookup, never to an issued target. Each
+    /// included section retains its own completeness and any result handle.
     pub(in crate::mcp::server) async fn impact_bundle_impl(
         &self,
         mut params: ImpactBundleParams,
@@ -215,7 +219,7 @@ impl FriggMcpServer {
                         path_class = SearchSymbolPathClass::Any;
                         selection = select(path_class);
                     }
-                    // Selection fails only when no symbol matches the name.
+                    // A tie is a selection requiring disambiguation, not a miss.
                     Ok::<_, ErrorData>((path_class, selection.ok(), corpora))
                 })
                 .await??;

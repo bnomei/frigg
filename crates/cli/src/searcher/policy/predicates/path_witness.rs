@@ -1,6 +1,5 @@
-//! Path-witness eligibility and scoring predicates over intent, query terms, and path shape.
-
 #![allow(dead_code)]
+//! Path-witness eligibility and scoring predicates over intent, query terms, and path shape.
 
 use super::super::dsl::PredicateLeaf;
 use super::super::facts::PathWitnessFacts;

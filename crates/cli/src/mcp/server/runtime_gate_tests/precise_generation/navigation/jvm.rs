@@ -1,3 +1,6 @@
+//! Java and Kotlin target selection across overloads, implicit receivers, and platform
+//! source sets. Search targets and source positions must agree on the selected declaration.
+
 use super::*;
 
 mod generated;

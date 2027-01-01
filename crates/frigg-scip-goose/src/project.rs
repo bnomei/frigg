@@ -1,4 +1,7 @@
 //! Goose declaration index and namespace lookup across overlapping programs.
+//! Each program stops at its first matching namespace. A shared file needs
+//! both the visible candidates and which programs can see each one, since a
+//! program with no matching overload may still call a built-in.
 
 use std::hash::BuildHasher;
 use std::rc::Rc;
@@ -1385,6 +1388,8 @@ impl Project {
                 self.arguments.get(&(*function, *position))?,
             )),
             Question::Member { of, name } => self.members.get(&(*of, *name)).map(Answer::Member),
+            // Repository-wide evidence can keep a name open, but it cannot
+            // establish a link to a declaration outside the caller's programs.
             Question::Declared {
                 file,
                 space,

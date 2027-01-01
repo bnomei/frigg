@@ -264,7 +264,8 @@ impl Storage {
         read_schema_version(&conn)
     }
 
-    /// Inspects schema and manifest readiness through a strictly read-only SQLite connection.
+    /// Checks for a manifest row only on the current schema, using a read-only connection.
+    /// Presence does not establish block integrity or freshness against the working tree.
     pub fn inspect_repository_read_only(
         &self,
         repository_id: &str,
@@ -527,7 +528,8 @@ fn sqlite_sidecar(db: &Path) -> std::io::Result<Option<PathBuf>> {
 }
 
 impl StorageSession {
-    /// Attempts WAL truncation without waiting for busy connections.
+    /// Returns an error rather than waiting if active readers prevent WAL truncation.
+    /// A skipped checkpoint does not undo committed writes.
     pub(crate) fn checkpoint_wal_truncate(&self) -> FriggResult<()> {
         checkpoint_wal_truncate_on_connection(&self.conn, &self.db_path)
     }

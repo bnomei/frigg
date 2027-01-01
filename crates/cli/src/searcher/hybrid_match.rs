@@ -1,7 +1,6 @@
-//! Hybrid match surface classification helpers.
-//!
-//! Exposes path-derived source class, surface families, and navigation-pivot predicates used by
-//! ranker diversification and MCP delivery contracts.
+//! Classify hybrid matches for MCP navigation hints. A path can be a useful pivot
+//! independently of language support for document symbols or definition lookup.
+//! These hints do not check whether a particular symbol resolves.
 
 use std::path::Path;
 

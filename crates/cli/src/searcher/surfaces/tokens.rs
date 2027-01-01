@@ -1,7 +1,5 @@
-//! Identifier tokenization helpers for hybrid query and excerpt overlap.
-//!
-//! Splits camelCase, snake_case, and path stems into normalized tokens shared by lexical recall,
-//! path-witness scoring, and semantic retention.
+//! Split camelCase and snake_case identifiers for surface classification and query
+//! overlap. Surface predicates keep short words such as `api` that recall filters discard.
 
 pub(super) fn hybrid_identifier_tokens(raw: &str) -> Vec<String> {
     identifier_words(raw)

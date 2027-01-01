@@ -17,8 +17,9 @@ mod view;
 
 use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 
-/// Indexes `.py` and `.pyi` files with [`frigg_scip::update`]. Manifest paths help
-/// identify project roots without evaluating packaging configuration.
+/// Indexes `.py` and `.pyi` files with [`frigg_scip::update`]. An adjacent stub
+/// can supply missing exports without replacing definitions in the `.py` file.
+/// Manifest paths identify project roots without evaluating packaging configuration.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Python;
 
@@ -96,6 +97,7 @@ impl Language for Python {
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
+        // A dot in `from pkg.mod import ...` separates modules, not receiver attributes.
         let before = guess.before;
         let is_attribute = before.ends_with('.') && !before.trim_start().starts_with("from ");
         is_attribute

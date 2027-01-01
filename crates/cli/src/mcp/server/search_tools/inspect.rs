@@ -464,6 +464,8 @@ impl FriggMcpServer {
         Ok(Some(language))
     }
 
+    /// Pages grouped matches or individual captures. Every scanned source contributes
+    /// to replay validation, even if it produced no rows for this page.
     pub(crate) async fn search_structural_impl(
         &self,
         params: SearchStructuralParams,
@@ -589,6 +591,8 @@ impl FriggMcpServer {
                         Some(json!({ "continuation": error })),
                     )
                 };
+                // Use the offset only to size the retained prefix until the scan supplies
+                // the content hashes needed to validate the continuation.
                 let page_start = match params_for_blocking.continuation.as_deref() {
                     Some(token) => server
                         .session_continuation_position(

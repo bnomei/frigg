@@ -88,6 +88,8 @@ impl ReadFileProvenanceContext {
 }
 
 impl FriggMcpServer {
+    /// Reads a whole file or a one-based, inclusive line range. A selection over the
+    /// effective byte budget fails rather than returning a partial line.
     pub(super) async fn read_file_impl(
         &self,
         params: ReadFileParams,
@@ -672,6 +674,8 @@ impl FriggMcpServer {
         Ok(live_path)
     }
 
+    /// Returns context around a stored match only after verifying the whole file revision.
+    /// The caller's origin guides recovery, never the choice of source or coordinates.
     pub(super) async fn read_match_impl(
         &self,
         params: ReadMatchParams,
@@ -836,6 +840,8 @@ impl FriggMcpServer {
         })
     }
 
+    /// Binds probe and refine continuations to an occurrence offset and file revision.
+    /// Zoom returns a single window around the anchor and accepts no cursor.
     pub(super) async fn explore_impl(
         &self,
         params: ExploreParams,
@@ -1723,7 +1729,7 @@ impl FriggMcpServer {
         Ok(())
     }
 
-    /// Text and citation modes emit a single text block without headers or `structuredContent`.
+    /// Builds one headerless text block. Only `explore` zoom adds `structuredContent` back.
     fn text_read_surface_result(content: String) -> CallToolResult {
         CallToolResult::success(vec![ContentBlock::text(content)])
     }

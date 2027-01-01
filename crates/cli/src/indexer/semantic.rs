@@ -23,6 +23,8 @@ use crate::storage::{
 };
 
 /// A source excerpt and the hash of its complete embedding input, including the header.
+/// Line ranges are one-based and inclusive. Splitting a long line can give several
+/// chunks the same range; `chunk_index` distinguishes them within the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SemanticChunkCandidate {
     pub(crate) chunk_id: blake3::Hash,
@@ -423,6 +425,8 @@ fn reuse_existing_semantic_embedding_records(
     Ok((reused_records, chunks_to_embed))
 }
 
+/// A new snapshot can reuse a finite, nonempty vector in the same model partition.
+/// Matching text alone is insufficient: the chunk id also covers its position.
 fn reusable_semantic_embedding_record(
     chunk: &SemanticChunkCandidate,
     record: &SemanticChunkEmbeddingRecord,
@@ -649,8 +653,9 @@ pub(crate) struct SemanticChunkBuild {
     pub(crate) skipped: Vec<ManifestBuildDiagnostic>,
 }
 
-/// Returns candidates in path and chunk order. Skips unsupported languages, reports invalid
-/// UTF-8 as diagnostics and propagates read errors.
+/// Reads current workspace bytes for supported manifest paths, without rechecking the
+/// manifest hashes. Returns candidates in path and chunk order, reports invalid UTF-8
+/// as diagnostics and propagates read errors.
 pub(crate) fn build_semantic_chunk_candidates(
     repository_id: &str,
     workspace_root: &Path,

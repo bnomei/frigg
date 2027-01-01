@@ -1,12 +1,12 @@
-//! Build, package, and workspace-config surface path predicates.
-//!
-//! Identifies manifest roots, nested runtime config paths, and package-surface files that hybrid
-//! search treats as first-class retrieval targets.
+//! Recognize package manifests, build files and workspace configuration for hybrid
+//! search. Root-scoped configuration includes selected nested tool paths.
 
 use std::path::Path;
 
 use crate::path_class::lower_path;
 
+/// Candidate discovery probes these paths directly rather than walking each tool
+/// directory. Keep them in sync with `is_root_scoped_runtime_config_path`.
 pub(in crate::searcher) const NESTED_ROOT_SCOPED_RUNTIME_CONFIG_PATHS: &[&str] = &[
     ".cargo/config.toml",
     "gradle/init.gradle",

@@ -589,8 +589,9 @@ impl Project {
             let first = before.advance(&declarations);
             parts.push((OUTSIDE, first, declarations));
         }
-        // Only qualified lookup includes the standard library. Both tables can
-        // read the declarations independently before type resolution mutates them.
+        // Prelude lookup uses the qualified name table. Library names must not
+        // count as evidence of a project declaration in the fallback scan.
+        // Build both tables before type resolution mutates the declarations.
         rayon::join(
             || {
                 names.items.reserve(before.items as usize);
@@ -958,7 +959,8 @@ impl<'a> ProjectView<'a> {
         is_declared(path) || around.any(|around| is_declared(&format!("{around}.{path}")))
     }
 
-    /// Includes possible declarations in unread files or omitted items.
+    /// Whether any project file could declare this unqualified name, even in an
+    /// omitted item or unread file. This does not establish visibility here.
     pub(super) fn declares(&self, name: &str) -> bool {
         self.can_miss(name) || self.project.declared_names.contains(name)
     }

@@ -1,4 +1,5 @@
-//! CPU inference for all-MiniLM-L6-v2 only. Results are independent of batch composition
+//! Offline CPU inference for all-MiniLM-L6-v2. Use [`TextModel`] for text or
+//! [`Model`] for unpadded WordPiece IDs. Results are independent of batch composition
 //! and thread count, but may differ from an ONNX runtime in rounding.
 
 mod encoder;
@@ -23,8 +24,9 @@ pub struct TextModel {
 }
 
 impl TextModel {
-    /// Loads a verified MiniLM export and the two tokenizer JSON files beside it.
-    /// Callers own snapshot validation and downloads.
+    /// Loads `model.onnx`, `tokenizer.json` and `tokenizer_config.json` from one directory.
+    /// The caller must supply a verified snapshot. Loading does not check vocabulary
+    /// IDs against the model's embedding table.
     pub fn load(model_file: &Path) -> Result<Self, String> {
         let failed = |path: &Path, error| format!("failed to read {}: {error}", path.display());
         let read = |name| {
@@ -40,7 +42,11 @@ impl TextModel {
         })
     }
 
-    /// Tokenizes and embeds a batch in input order, truncating each sequence to the model limit.
+    /// Returns one normalized 384-dimensional vector per input, in order.
+    /// The token limit includes both `[CLS]` and `[SEP]` and never exceeds 512.
+    ///
+    /// # Panics
+    /// A mismatched vocabulary can produce out-of-range IDs for [`Model::embed`].
     pub fn embed_texts(&self, input: &[String]) -> Vec<Vec<f32>> {
         let texts = input
             .iter()

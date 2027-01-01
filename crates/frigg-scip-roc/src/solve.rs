@@ -268,6 +268,8 @@ impl Reader<'_, '_, '_> {
         ty.clone()
     }
 
+    /// Propagates compatible type information and wakes deferred lookups.
+    /// Conflicting concrete types do not produce diagnostics or prove a match.
     pub(crate) fn unify(&mut self, one: &Ty, other: &Ty) {
         self.join(one, other);
         self.run();

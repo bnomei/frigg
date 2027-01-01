@@ -1001,6 +1001,7 @@ fn workspace_attach_path_rollback_guard_preserves_later_completed_same_session_r
         .take()
         .expect("same-session path reuse should install an in-flight guard");
 
+    // The two guards model overlapping requests: dropping cancels one, disarming commits the other.
     drop(rollback_guard);
 
     assert!(

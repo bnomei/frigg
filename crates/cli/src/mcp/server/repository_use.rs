@@ -62,7 +62,7 @@ impl RepositoryUses {
     }
 }
 
-/// Shared by all workers for a call. Cancellation cannot release caches a worker still uses.
+/// Count a call as active until its last worker drops this record, even after cancellation.
 pub(super) struct CallUses {
     all: Arc<RepositoryUses>,
     repository_ids: Mutex<BTreeSet<String>>,
@@ -152,7 +152,8 @@ impl FriggMcpServer {
         self
     }
 
-    /// Detaches background work from the initiating call's idle timer.
+    /// Stop counting background work as part of the call. The runtime task registry,
+    /// not this clone, keeps idle eviction from running while the task is active.
     pub(super) fn for_background_work(&self) -> Self {
         let mut server = self.clone();
         server.session_state.uses = None;

@@ -15,7 +15,8 @@ pub(crate) const NON_HOOK_V1_TARGETS: [AdoptTarget; 6] = [
 
 pub(crate) const DEFAULT_TARGETS: [AdoptTarget; 2] = [AdoptTarget::AgentsMd, AdoptTarget::ClaudeMd];
 
-/// `--all` excludes the hook unless it is explicitly requested.
+/// Explicit and client-derived targets bypass project marker detection.
+/// `--all` adds every non-hook target and preserves an explicitly requested hook.
 pub(crate) fn select_targets(
     root: &Path,
     requested_targets: &[AdoptTarget],

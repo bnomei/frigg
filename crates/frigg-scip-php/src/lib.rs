@@ -1,8 +1,9 @@
 //! SCIP name resolution for PHP and Blade from repository sources and Composer manifests.
 //!
 //! Flow-sensitive inference uses native declarations and PHPDoc, PHPStan and Psalm
-//! annotations. Unresolved parents and dynamic dispatch can leave names open. Blade
-//! expressions map back to template spans; view references target the template file.
+//! annotations. A reference can link to known declarations and still carry an open
+//! name if a missing parent or dynamic dispatch could supply another project target.
+//! Blade expressions map back to template spans; view references target the template file.
 //!
 //! `std/php.php` supplies built-ins. A dependency on `laravel/framework` or `illuminate/*`
 //! enables `std/laravel.php` stubs, as does an unreadable `composer.json` (not invalid JSON).
@@ -59,7 +60,7 @@ use crate::view::ProjectView;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Php;
 
-/// Laravel's extensionless CLI entry point, including in nested projects.
+/// Recognize Laravel's extensionless CLI entry point by filename alone (`artisan` at any depth).
 pub fn is_artisan_path(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "artisan")
 }

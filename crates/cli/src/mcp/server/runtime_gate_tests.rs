@@ -145,6 +145,8 @@ fn write_fake_precise_generator_script_with_body(
 }
 
 fn with_fake_precise_generator_path<T>(bin_dir: &Path, f: impl FnOnce() -> T) -> T {
+    // Generator workers share a process-wide override. Keep it exclusive until the fixture
+    // clears it, even when an assertion panics.
     let _guard = TEST_PATH_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -258,6 +260,7 @@ fn seed_manifest_snapshot(
             }
         })
         .collect::<Vec<_>>();
+    // The fixture's path list defines the snapshot, even for files the workspace scan skipped.
     for path in wanted_paths.difference(&seen_paths) {
         let absolute_path = workspace_root.join(path);
         let bytes = fs::read(&absolute_path).expect("manifest snapshot path should read for test");

@@ -632,8 +632,7 @@ impl<'p> Engine<'_, 'p> {
                     worst = worst.min(self.fit(one.plain(), other, call));
                 }
                 let result = self.fit(&one.result, &other.result, call);
-                // An earlier argument may already have fixed the iterator's
-                // element type. Do not turn a conflicting yield into a guess.
+                // An earlier argument can fix the iterator's yield type, ruling out a match.
                 if one.is_iterator && result == Fit::No {
                     return Fit::No;
                 }
@@ -1097,8 +1096,7 @@ impl<'p> Engine<'_, 'p> {
         if !self.budget().spend(cost(routine, arguments)) {
             return None;
         }
-        // `f[T](x)` cannot select a non-generic overload of `f`. Do not
-        // silently drop excess type arguments when binding the parameters.
+        // Truncating excess type arguments would let `f[T](x)` match a non-generic `f`.
         if explicit.len() > routine.constraints.len() {
             return None;
         }
@@ -1160,9 +1158,9 @@ impl<'p> Engine<'_, 'p> {
         })
     }
 
-    /// Bracket syntax alone does not identify a routine. Reject the sole-candidate
-    /// fallback and unknown operands. Inside a generic routine `HSlice[A, B]`
-    /// still identifies the constructor even when its arguments are unknown.
+    /// Built-in indexing can use the same syntax as `[]` or `[]=`, so a sole
+    /// candidate still needs known operands. A matching generic constructor
+    /// such as `HSlice[A, B]` suffices even when its type arguments are unknown.
     pub(crate) fn fits_bracket(&self, chosen: &Chosen<'p>, arguments: &[Argument]) -> bool {
         let Some(routine) = chosen.decl.routine() else {
             return false;

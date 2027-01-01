@@ -1,7 +1,6 @@
-//! Query-time projection lookups for path-witness recall and graph context.
-//!
-//! Scores path-witness candidates from cached projections, applies overlay boosts, and assembles
-//! the read-only graph adjacency view used by the graph channel.
+//! Combine snapshot rows with live changes for path-witness scoring, graph expansion
+//! and coverage hints. Intent supplements participate in scoring but do not define
+//! the base paths used to reconstruct missing projections.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -238,6 +237,9 @@ impl ProjectionStoreService {
         }
     }
 
+    /// A surface term or overlay alone can admit a path. If a snapshot lacks a witness
+    /// for any unchanged base candidate, return `None` so the entire repository falls
+    /// back to base scores rather than favoring the paths with projection coverage.
     pub(in crate::searcher) fn projected_path_witness_candidates_for_repository<'a>(
         &self,
         repository: &'a RepositoryCandidateUniverse,
@@ -296,7 +298,9 @@ impl ProjectionStoreService {
         Some(scored)
     }
 
-    /// The boost of each candidate in candidate order, and the relations that some come from.
+    /// Keep relation blocks alongside the boosts so provenance IDs resolve after ranking.
+    /// Companion heuristics substitute for missing relation or term data; an empty set
+    /// of matching relations does not trigger the fallback.
     fn overlay_boosts_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
@@ -496,7 +500,8 @@ impl ProjectionStoreService {
         hints
     }
 
-    /// Line and excerpt of the anchor that fits the query best.
+    /// Rerank sketches by query overlap, exact text and a capped score hint. Earlier
+    /// lines break ties before stored rank; zero scores leave the live scan to choose.
     pub(in crate::searcher) fn best_path_witness_anchor<'a>(
         anchors: impl Iterator<Item = Anchor<'a>>,
         query_context: &HybridPathWitnessQueryContext,

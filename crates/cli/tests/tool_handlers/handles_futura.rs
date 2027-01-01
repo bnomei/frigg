@@ -1,4 +1,4 @@
-//! `read_match` recovery for stale handles and match IDs paired with the wrong search.
+//! Session isolation and recovery for stale or mixed handles in `read_match` and navigation.
 
 use super::*;
 use frigg::mcp::types::{

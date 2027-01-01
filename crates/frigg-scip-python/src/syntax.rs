@@ -188,6 +188,8 @@ impl<'t> NodeExt<'t> for Node<'t> {
     }
 }
 
+/// A recovered tree can still supply declarations. Lowering checks `parser_gave_up`
+/// separately so a parser limit cannot masquerade as an empty module.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
     thread_local! {
         static PARSER: RefCell<Parser> = RefCell::new(Parser::new(LANGUAGE.into()));

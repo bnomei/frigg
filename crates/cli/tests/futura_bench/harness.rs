@@ -104,6 +104,7 @@ impl BenchReport {
         self.results.iter().filter(|r| r.surface == surface).count()
     }
 
+    /// Emit the full summary before failing the test for any unsuccessful scenarios.
     pub fn emit_and_assert(&self) {
         let summary = self.summary_value();
         let pretty =

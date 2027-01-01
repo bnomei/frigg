@@ -78,7 +78,8 @@ pub(crate) fn assign_symbol_identity_path(symbols: &mut [SymbolDefinition], iden
     }
 }
 
-/// Reads a file from disk and extracts symbol definitions when the extension is supported.
+/// Selects an adapter by path before reading UTF-8 source. An unsupported path
+/// returns `InvalidInput`, unlike batch extraction which skips it.
 pub fn extract_symbols_from_file(path: &Path) -> FriggResult<Vec<SymbolDefinition>> {
     let language = SymbolLanguage::from_path(path).ok_or_else(|| {
         FriggError::InvalidInput(format!(
@@ -90,7 +91,8 @@ pub fn extract_symbols_from_file(path: &Path) -> FriggResult<Vec<SymbolDefinitio
     extract_symbols_from_source(language, path, &source)
 }
 
-/// Extracts symbols for many paths in parallel, collecting per-file diagnostics.
+/// Reads supported paths in parallel. Returns symbols in path and span order,
+/// with diagnostics for individual read and extraction failures.
 pub fn extract_symbols_for_paths(paths: &[PathBuf]) -> SymbolExtractionOutput {
     let mut ordered_paths = paths.to_vec();
     ordered_paths.sort();
@@ -98,7 +100,8 @@ pub fn extract_symbols_for_paths(paths: &[PathBuf]) -> SymbolExtractionOutput {
     extract_symbols_for_ordered_paths(ordered_paths)
 }
 
-/// Extracts symbols for repository paths while hashing only repository-relative identity paths.
+/// Reads paths as supplied, then strips `root` for checkout-independent symbol ids.
+/// Symbols whose paths are not children of `root` become diagnostics after extraction.
 pub fn extract_symbols_for_paths_with_root(
     root: &Path,
     paths: &[PathBuf],
@@ -155,7 +158,6 @@ fn extract_symbols_for_ordered_paths(ordered_paths: Vec<PathBuf>) -> SymbolExtra
     output
 }
 
-/// Recomputes ids relative to `root`. Symbols outside the root become diagnostics.
 pub(crate) fn assign_repository_relative_symbol_identities(
     root: &Path,
     output: &mut SymbolExtractionOutput,

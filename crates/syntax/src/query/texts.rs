@@ -8,10 +8,11 @@ use regex_syntax::hir::{Hir, HirKind};
 use super::pattern::{DONE, NONE, Patterns};
 use super::{Condition, Predicate};
 
-/// Texts of which a source must contain at least one.
+/// Alternative literals that can satisfy one text requirement.
 type AnyOf = Box<[Finder<'static>]>;
 
-/// Each pattern requires at least one literal from every group.
+/// A file passes the prefilter if any pattern has at least one literal from
+/// every group. A pattern with no requirements therefore passes every file.
 #[derive(Debug)]
 pub(super) struct NeededTexts(Box<[Box<[AnyOf]>]>);
 
@@ -28,7 +29,6 @@ impl NeededTexts {
         Self(needs.collect())
     }
 
-    /// Whether the source has the texts that at least one pattern needs.
     pub(super) fn are_in(&self, source: &[u8]) -> bool {
         self.0.iter().any(|needs| {
             needs
@@ -72,7 +72,7 @@ fn is_always_captured(patterns: &Patterns, pattern: usize, capture: u16) -> bool
     true
 }
 
-/// Lists of texts. A text that meets the condition contains at least one of each list.
+/// Extracts only necessary literals; capture-to-capture equality imposes none.
 fn needs_of(condition: &Condition) -> Vec<Vec<Box<[u8]>>> {
     match condition {
         Condition::SameAs(_) => Vec::new(),

@@ -1,7 +1,7 @@
-//! Reconstructs Goose programs from entry points and transitive imports.
-//!
-//! Visibility is program-wide, not file-local. Shared files need the set of programs that
-//! include them so unrelated declarations in other programs cannot affect their links.
+//! Reconstruct Goose programs from `main` functions and transitive imports.
+//! Visibility is program-wide, not file-local. A shared file retains all its
+//! program memberships; unreachable files can form partial programs whose
+//! callers may supply additional declarations.
 
 use frigg_scip::{Budget, Source};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -148,6 +148,8 @@ impl<'a> Finder<'a> {
             let name = &path[directory(path).len()..];
             by_name.entry(name).or_default().push(number as FileNumber);
         }
+        // `std.goose` alone is not enough. Only one directory containing it
+        // and a majority of the bundled filenames can replace the library.
         let has_library = |directory: &&str| {
             let files = sources[..library_files].iter();
             let has = |file: &&Source<Facts>| {
@@ -449,7 +451,8 @@ impl Edge {
 }
 
 impl Programs {
-    /// `sources` start with the library.
+    /// Groups files by the programs that can see them. The first `library_files`
+    /// sources belong to the synthetic library program even when no user imports them.
     pub fn new(sources: &[Source<Facts>], library_files: usize, budget: &Budget) -> Self {
         let mut finder = Finder::new(sources, library_files, budget);
         let mut programs = Self {
@@ -594,6 +597,8 @@ impl Programs {
                 .or_insert_with_key(|programs: &Vec<u32>| {
                     self.sets.push(programs.clone());
                     let all = || programs.iter().map(|program| unknown[*program as usize]);
+                    // A complete program takes precedence over fragments for
+                    // import uncertainty, but neither can rule out parse damage.
                     let is_part = !programs.is_empty() && all().all(|one| one.is_part);
                     self.unknown.push(Unknown {
                         outside: all().any(|one| one.outside && one.is_part == is_part),

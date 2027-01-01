@@ -178,6 +178,7 @@ struct Entry {
     is_alone: bool,
 }
 
+/// Answers cross-file queries from declaration facts, without inferring function bodies.
 pub struct Project {
     files: Vec<File>,
     numbers: FxHashMap<Name, u32>,
@@ -189,7 +190,7 @@ pub struct Project {
     known: FxHashSet<(Sort, Name)>,
     /// Member names across all types, including built-ins.
     members: FxHashMap<Name, Entry>,
-    /// Method names required by `where` constraints.
+    /// Function-local members and `where` requirements can hide a competing method.
     required: FxHashSet<Name>,
     /// Potential declarations from parse errors across all files.
     broken: FxHashSet<Name>,
@@ -1048,6 +1049,8 @@ impl Project {
         })
     }
 
+    /// A possible declaration keeps a reference open. Linking by method name
+    /// alone requires a unique target and no unaccounted-for dependencies.
     fn known(&self, file: u32, name: Name, sort: Sort) -> KnownAnswer {
         let is_certain = sort == Sort::Method
             && self.files[file as usize].is_closed

@@ -1,4 +1,6 @@
 //! MCP targets bind result rows to a session or server and stable symbols to a snapshot.
+//! Decoding checks the identity fields, not their validity against live state. Navigation
+//! checks the issuing scope and source revision for a row, or the corpus signature for a symbol.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

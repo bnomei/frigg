@@ -1,7 +1,7 @@
+#![allow(unsafe_code)]
 //! Runtime dispatch for MiniLM matrix and vector kernels. [`Kernels::detect`] selects
 //! supported CPU features, and the safe wrappers check slice lengths before calling
 //! the architecture-specific implementations.
-#![allow(unsafe_code)]
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -126,6 +126,8 @@ macro_rules! kernels {
         pub(super) const $name: super::Kernels = {
             use super::{Rows, generic};
 
+            // SAFETY: these entry points forward the checked slices and strides
+            // unchanged. The panel width below matches the chosen SIMD type.
             $(#[target_feature(enable = $feature)])?
             unsafe fn multiply(
                 rows: usize,

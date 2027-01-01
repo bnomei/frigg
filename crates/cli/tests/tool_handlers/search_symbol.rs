@@ -951,7 +951,7 @@ async fn search_symbol_only_blames_scope_when_it_excluded_a_matching_name() {
         );
     }
 
-    // The infix matches `greeting` in src/lib.rs even after the runtime fallback widens.
+    // Even after the path class widens, the regex excludes the infix hit `greeting` in `src/lib.rs`.
     let excluded = server
         .search_symbol(Parameters(SearchSymbolParams {
             query: "reetin".to_owned(),

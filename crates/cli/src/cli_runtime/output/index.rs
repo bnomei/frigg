@@ -781,7 +781,8 @@ fn index_progress_fields(
     fields
 }
 
-/// Emits verbose index planning and path-delta progress events for one repository plan.
+/// Report the full plan counts but cap path lines per action and channel. Paths in the
+/// semantic delta are omitted from the generic index lines to avoid duplicate progress.
 pub(crate) fn emit_index_plan_events(
     output: CliOutput,
     repository_id: &str,

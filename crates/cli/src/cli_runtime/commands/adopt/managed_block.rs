@@ -1,4 +1,6 @@
 //! Replace or remove Frigg directive blocks while preserving surrounding Markdown.
+//! Only one ordered marker pair establishes ownership. Reject ambiguous blocks rather than
+//! risk editing user text between markers.
 
 use frigg::agent_directive::{self, AgentsPolicy};
 

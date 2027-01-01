@@ -135,6 +135,8 @@ impl<'v, 'p> Checker<'v, 'p> {
         self.circles.count += 1;
         self.circles.open.push(self.circles.count);
         let before = std::mem::replace(&mut self.circles.needed, Needed::NOTHING);
+        // Cache only this query's uncertainty. A cutoff in the caller must not
+        // make an unrelated use of the same key inconclusive.
         let before_doubt = self.doubt.take();
         let found = find(self);
         self.circles.open.truncate(own as usize);

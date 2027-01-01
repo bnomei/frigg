@@ -39,9 +39,9 @@ pub(super) struct Step {
     /// There is an anchor after the step, at the end of its parent.
     pub(super) is_last_child: bool,
     pub(super) is_missing: bool,
-    /// The step matches no node. It adds its alternative to the way to the next step.
+    /// Branch to both the next step and the alternative without consuming a node.
     pub(super) is_pass_through: bool,
-    /// The step matches no node. The way goes on at its alternative.
+    /// Jump to the alternative without consuming a node or falling through.
     pub(super) is_dead_end: bool,
     /// Set only on the repeat step of a quantifier inside an alternation.
     is_inside_alternation: bool,
@@ -209,7 +209,8 @@ pub(super) fn next_alternative(steps: &[Step], index: usize) -> usize {
 }
 
 impl Patterns {
-    /// Reads the patterns, but does not check yet whether a tree can have such nodes.
+    /// Resolves grammar names and compiles steps. Parse-table analysis checks
+    /// separately whether the requested tree structure is possible.
     pub(super) fn parse(
         language: &'static LanguageTables,
         source: &str,

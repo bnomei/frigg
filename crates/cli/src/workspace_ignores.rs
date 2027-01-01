@@ -1,4 +1,5 @@
 //! Nested `.gitignore` and `.ignore` rules for runtime candidates and watch events.
+//! The nearest matching directory wins, including when a nested rule unignores a path.
 
 use std::collections::HashMap;
 use std::fs;
@@ -112,7 +113,8 @@ fn compile_ignore_file(directory: &Path, ignore_path: &Path) -> Option<Gitignore
     rules
 }
 
-/// True for paths under hard-excluded roots (`.frigg`, `.git`, `target`) regardless of gitignore.
+/// Exclude absolute paths outside the root and top-level `.frigg`, `.git`, and `target`
+/// regardless of ignore rules. Relative paths are assumed to be workspace-relative.
 pub(crate) fn hard_excluded_runtime_path(root: &Path, path: &Path) -> bool {
     let Some(relative) = repository_relative_runtime_path(root, path) else {
         return true;

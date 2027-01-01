@@ -633,7 +633,8 @@ fn types_that_are_nested_too_deep_stay_open() {
     });
 }
 
-/// Chain re-exports across files.
+/// Hitting the re-export depth limit should leave references open without
+/// exhausting the budget for the importing file.
 #[test]
 fn long_ways_through_files_stay_open() {
     for depth in [1, 3, 190, 390, 400, 410, 1_500] {

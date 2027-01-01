@@ -1,7 +1,7 @@
-//! The Tree-sitter grammar for Lua, in Rust.
-//!
-//! `frigg-grammar-convert` writes `tables.bin` from the C parser named in `UPSTREAM`.
 #![forbid(unsafe_code)]
+//! Lua grammar tables and Rust scanner for quoted strings, long strings and comments.
+//! `frigg-grammar-convert` extracts `tables.bin` from the Tree-sitter C parser
+//! named in `UPSTREAM`.
 
 mod scanner;
 
@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use frigg_syntax_tables::{LanguageFn, LanguageTables, Table};
 
+/// Adjusts Lua's lexer modes on first use so unescaped newlines stop quoted text.
 pub const LANGUAGE: LanguageFn = LanguageFn::from_fn(|| &TABLES);
 
 static TABLES: LazyLock<LanguageTables> = LazyLock::new(|| {

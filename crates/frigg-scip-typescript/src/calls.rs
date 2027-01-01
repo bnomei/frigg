@@ -1,4 +1,8 @@
 //! Selects overloads and infers generic arguments using contextual types and structural comparison.
+//!
+//! To avoid circular inference, first match arguments that need no contextual type.
+//! Then type callbacks in argument order so earlier callbacks can supply type
+//! arguments for later ones.
 
 use std::rc::Rc;
 
@@ -167,7 +171,7 @@ const IS_TAKEN: usize = 1;
 /// Compare larger unions without expanding their variants.
 const MAX_VARIANTS: usize = 32;
 
-/// Maximum inference candidates per type parameter.
+/// Candidate limit for one type parameter at one inference rank.
 const MAX_CANDIDATES: usize = 64;
 
 /// Depth limit for structural comparison.
@@ -208,7 +212,7 @@ impl Inference {
         self.finds += 1;
         let all = &mut self.candidates[self.rank][index];
         if all.len() == MAX_CANDIDATES {
-            // Exhausting the candidate limit invalidates the inferred type.
+            // Keep the rank occupied: overflow must not promote weaker evidence.
             all.fill(Ty::UNKNOWN);
         } else if !all.contains(&ty) {
             all.push(ty);
@@ -2747,6 +2751,7 @@ impl<'v> Checker<'v, '_> {
         } = self.expr_node(call)
             && (callee == Ty::UNKNOWN || self.is_plain(callee))
         {
+            // Even an external loader can return project values via `require("./local")`.
             self.add_doubt(Doubt::Unread);
             return Ty::UNKNOWN;
         }
@@ -2802,7 +2807,7 @@ impl<'v> Checker<'v, '_> {
         self.or_nothing(result, is_missing)
     }
 
-    /// Return the instance type only when all constructors agree.
+    /// A non-generic class fixes the instance type without selecting a constructor overload.
     fn plain_class(&self, value: Ty) -> Option<Sym> {
         let Data::Value(sym) = *self.types.data(value) else {
             return None;
@@ -2817,6 +2822,8 @@ impl<'v> Checker<'v, '_> {
             // Member lookup already bound `this` to the receiver.
             all.push(self.result_type(&signature));
         }
+        // The call selects one overload even if several still fit. A union could
+        // link a later property access to declarations from competing overloads.
         self.choice(all)
     }
 

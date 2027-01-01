@@ -2838,6 +2838,7 @@ impl<'t> Lower<'t, '_> {
             return false;
         }
         let whole = self.text_of(content);
+        // Decoding escapes would break the byte offsets used to link names in the source.
         if whole.contains('\\') {
             return false;
         }

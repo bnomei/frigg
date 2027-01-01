@@ -1,6 +1,6 @@
+#![allow(clippy::unwrap_used, unsafe_code)]
 //! Peak and retained parser memory. Measurements run serially in a separate test binary
 //! because the allocation counters are process-wide.
-#![allow(clippy::unwrap_used, unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};

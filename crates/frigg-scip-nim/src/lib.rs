@@ -52,8 +52,9 @@ use project::{Answer, Project, Question, World};
 use syntax::{Kind, NodeExt};
 use types::Id;
 
-/// Nim adapter for [`frigg_scip::update`]. Module search paths include `nim.cfg`
-/// and Nimble manifest settings.
+/// Indexes `.nim` and `.nims` sources with [`frigg_scip::update`].
+/// Reads module search paths from `nim.cfg`, NimScript and Nimble manifests
+/// without executing scripts or invoking the Nim compiler.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Nim;
 
@@ -108,6 +109,7 @@ impl Language for Nim {
         let Some(tree) = syntax::parse(text) else {
             return;
         };
+        // Stored facts omit byte spans. Rebuild them from the current source for SCIP ranges.
         let facts = lower::declare_tree(path, text, &tree, view.budget());
         let world = Seen(view);
         let mut engine = Engine::new(&world, Name::of(path), text);

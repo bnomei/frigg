@@ -2,7 +2,8 @@
 //!
 //! Java searches enclosing classes before imports. Kotlin searches locals, then members
 //! and extensions of each implicit receiver, then top-level declarations. Explicit imports
-//! precede the current package.
+//! precede the current package. A missing receiver type can turn an otherwise unique
+//! match into a search hint rather than a link or an inferred result type.
 
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -447,7 +448,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 return On::Package(path.to_vec());
             }
             self.not_found(name, true);
-            // Classes of generated code and of the own package have no import.
+            // Generated and same-package classes may have no import.
             return On::Open;
         }
         self.say(name.span, self.view.link(&found));
@@ -704,7 +705,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
             }
         }
-        // Several imports with one name can all be meant.
+        // An explicit external import can compete with a same-named project import.
         exact.is_open |= exact.is_outside && !exact.found.is_empty();
         if has_import {
             tiers.push(exact);
@@ -740,7 +741,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
             }
         }
-        // If those of the package are not for this file, others are meant.
+        // Uncertain package visibility can let a wildcard import win.
         let is_far = own.iter().any(|found| found.is_far) && all.iter().any(|found| !found.is_far);
         add(own, is_open || is_far);
         add(all, any_open);
@@ -2873,7 +2874,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return found;
         }
         let mut could_have = members.is_open || !members.found.is_empty();
-        // Java can call static companion methods through the class or a subclass.
+        // Java needs `@JvmStatic` to call a companion method through the class or a subclass.
         let companions = (!is_kotlin).then(|| self.companions(class));
         for companion in companions.into_iter().flatten() {
             let members = view.members(&companion, name.name);

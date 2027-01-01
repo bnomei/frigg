@@ -22,12 +22,15 @@ const STANDARD_LIBRARY: &[(&str, &str)] = &[("std.rs", include_str!("../std/std.
 /// Source-only Rust resolver for `.rs` files and `Cargo.toml` manifests.
 pub struct Rust;
 
-/// A compatible grammar and its module filename suffix, including the dot.
+/// Adapts the Rust resolver to a related language such as Rattle.
 #[derive(Clone, Copy, Debug)]
 pub struct Dialect {
+    /// A derived grammar must share Rust's node and field names, not its numeric IDs.
     pub grammar: frigg_syntax::Language,
+    /// Module filename suffix including the dot, e.g. `.rs`.
     pub extension: &'static str,
-    /// Keep a branching item macro in one file from spending the entire project's budget.
+    /// Limit item expansions per source file so branching macros share the project
+    /// budget with other files. Calls beyond the limit remain opaque.
     pub max_item_expansions_per_file: usize,
 }
 
@@ -134,7 +137,9 @@ impl Language for Rust {
 }
 
 impl Dialect {
-    /// Parse directly in this dialect, retaining source byte positions.
+    /// Retain manifest text verbatim or extract declarations at source byte offsets.
+    /// Return `None` (unknown declarations) if parsing fails or nesting still
+    /// exceeds the depth limit after replacing deep subtrees.
     pub fn declare(self, role: Role, text: &str) -> Option<Facts> {
         if role == Role::Manifest {
             return Some(Facts::Manifest(text.into()));
@@ -150,8 +155,14 @@ impl Dialect {
         Some(Facts::Code(items))
     }
 
-    /// The first source supplies the library roots. Without a supplied workspace,
-    /// discover Cargo packages from the repository manifests.
+    /// Build the shared graph and lookup fingerprints for this dialect.
+    /// Supply one library source followed by repository sources in path order,
+    /// including unreadable paths. An explicit workspace replaces Cargo discovery.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the library lacks the `core_crate` or `alloc_crate` module.
+    /// Dialects without Rust's standard library can supply empty modules.
     pub fn project(
         self,
         sources: Vec<Source<Facts>>,
@@ -200,7 +211,9 @@ impl Dialect {
     }
 }
 
-/// Resolve a file using the graph and dependency fingerprints of its own language.
+/// Emit a file's definitions and references and register its lookup dependencies.
+/// Use the same text snapshot as for declaration offsets. If the view cannot
+/// supply the file's project context, emit nothing.
 pub fn resolve<'p, L: Language<Question = Question, Answer<'p> = Answer<'p>>>(
     path: &str,
     text: &str,

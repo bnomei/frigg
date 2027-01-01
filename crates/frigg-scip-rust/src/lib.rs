@@ -1,8 +1,9 @@
 //! Rust SCIP resolution from repository sources, Cargo manifests and bundled standard
 //! library signatures. [`Rust`] builds a shared module graph and resolves bodies per file.
-//! It runs neither Cargo nor project code, build scripts or procedural macros.
+//! It does not run Cargo, project code, build scripts or procedural macros.
 //!
-//! Uncertain references stay open. Missing information can still redirect a link:
+//! An open reference may target a project declaration. An outside reference rules
+//! out project declarations. Missing information can still redirect a link:
 //!
 //! - An external derive can generate a nearer method, such as a field getter.
 //! - An external trait method on `String` or `Box<T>` can precede one on `str` or `T`.

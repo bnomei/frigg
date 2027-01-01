@@ -157,7 +157,8 @@ pub(crate) struct Reader<'v, 'p, 't> {
     broken: Vec<(u32, u32)>,
     /// Bare value spans keyed by the surviving `then` or assignment body.
     pub legacy_calls: FxHashMap<usize, Vec<At>>,
-    /// Variable spans already handled by legacy recovery. Some have no node.
+    /// Spans reserved by legacy recovery, including names with no syntax node.
+    /// Ordinary lookup must not give these sites a second target.
     pub legacy_locals: FxHashSet<At>,
     /// File values affected by a wildcard arm merged with the next declaration.
     wildcard_keys: FxHashSet<Key>,
@@ -170,8 +171,9 @@ pub(crate) struct Reader<'v, 'p, 't> {
     pub unpacks: FxHashMap<usize, Unpack<'t>>,
     symbols: u32,
     pub patterns: u32,
-    /// Implicit leading arguments supplied by `|>` and `->`, keyed by call node.
+    /// Implicit leading arguments supplied by `|>`, keyed by the receiving expression.
     pub piped: FxHashMap<usize, Ty>,
+    /// Receivers supplied by `->` select a method rather than a free function.
     pub sent: FxHashMap<usize, Ty>,
 }
 

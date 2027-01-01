@@ -394,6 +394,8 @@ pub(crate) fn outline(lowered: &Lowered) -> FileCode {
         let public = variables
             .iter()
             .rposition(|variable| is_public(variable.kind, variable.is_shared));
+        // Only trim the tail: the full program uses the same variable numbers
+        // to query bindings inferred from this outline.
         let length = public.map_or(0, |last| last + 1);
         variables.truncate(length.max(used.map_or(0, |last| last as usize + 1)));
         let name = to.name(scope.name);

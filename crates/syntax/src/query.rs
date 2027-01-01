@@ -33,7 +33,8 @@ pub struct Query {
     needed_texts: NeededTexts,
 }
 
-/// A node that a query found. `index` is the place of its name in [`Query::capture_names`].
+/// A node bound to a query capture. `index` identifies the capture name in
+/// [`Query::capture_names`], not the occurrence or the pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capture<'tree> {
     pub index: usize,
@@ -58,7 +59,7 @@ struct Predicate {
     capture: u16,
     condition: Condition,
     is_positive: bool,
-    /// All nodes have to meet the condition. Otherwise one is enough.
+    /// False for the `any-` variants of `eq?` and `match?`.
     for_all: bool,
 }
 
@@ -77,10 +78,12 @@ impl Query {
     ///
     /// Each step keeps at most three captures and each node pattern checks at most
     /// eight negated fields. Additional entries are parsed but ignored when matching.
+    /// `#set!`, `#is?` and `#is-not?` check argument syntax only. Unknown predicate
+    /// functions do not filter matches.
     ///
     /// # Errors
-    /// Invalid syntax, malformed built-in predicates, unknown grammar names or
-    /// patterns proven impossible. Unknown predicate functions do not filter matches.
+    /// Invalid syntax, malformed built-in predicates, unknown node or field names,
+    /// or patterns proven impossible for this grammar.
     pub fn new(
         language: Language,
         source: &str,
@@ -149,7 +152,8 @@ impl Query {
         }
     }
 
-    /// The captures of all matches, in the order of the file.
+    /// Yields captures in source order across overlapping matches, rather than
+    /// flattening [`Query::matches`] in completion order.
     ///
     /// Like C, this yields captures as soon as a match is certain. Repeated patterns can
     /// therefore yield the same node more than once.
@@ -190,7 +194,8 @@ impl Predicate {
         };
         let mut nodes = texts(self.capture);
         let mut refuses = |meets: &dyn Fn(&[u8]) -> bool| {
-            // Like C's Rust binding, `any-eq?` and `any-match?` accept a match without such a node.
+            // As in Tree-sitter's Rust binding, `any-eq?` with a literal and
+            // `any-match?` accept even when no captured text satisfies them.
             self.for_all && nodes.any(|text| meets(text) != self.is_positive)
         };
         match &self.condition {

@@ -16,6 +16,7 @@ pub(crate) struct Known {
     pub number: u32,
     /// Fingerprint of the answer and rounded work.
     pub print: u64,
+    /// Rounded work plus a charge for encoded size, paid once per resolving file.
     pub cost: u64,
 }
 

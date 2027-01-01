@@ -1,6 +1,8 @@
-//! Resolves declaration types on demand, memoizing dependencies across files.
+//! Builds class hierarchies, signatures and inferred member types across JVM sources.
 //!
-//! Recursive requests yield unknown results. Starting in file order keeps resolution deterministic.
+//! Dependencies resolve on demand in a deterministic file order. A recursive request
+//! yields no answer; hierarchies that saw such a miss can be retried after the
+//! missing declaration finishes.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -320,7 +322,7 @@ impl<'p> Build<'p> {
         }
     }
 
-    /// Identify a functional interface by its single abstract method.
+    /// Identify the single abstract method (SAM) that gives a lambda its target signature.
     fn function(&self, key: Key) {
         let Some(class) = self.project.classes.get(&key) else {
             return;
@@ -338,7 +340,8 @@ impl<'p> Build<'p> {
         if above.is_cut {
             return None;
         }
-        // Object methods do not count toward the single abstract method.
+        // Approximate overrides by name and arity, excluding Object methods. Overloads
+        // that differ only in parameter types are indistinguishable here.
         let mut done = FxHashSet::default();
         for (name, count) in [("equals", 1), ("hashCode", 0), ("toString", 0)] {
             done.insert((Name::of(name), count));

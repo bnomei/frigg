@@ -446,7 +446,8 @@ impl Modules {
         }))
     }
 
-    /// One result per import component, prefixed by the starting module for relative lookup.
+    /// Written components start at index one. Index zero holds the package selected
+    /// by leading dots (including `from . import x`) or repeats the first absolute component.
     pub(crate) fn resolve(
         &mut self,
         file: ModuleId,
@@ -601,6 +602,7 @@ impl Modules {
         }
         match portions.is_empty() {
             false => Resolved::Module(self.spread_module(portions, budget)),
+            // An unmodeled `sys.path` entry could expose a module outside the inferred roots.
             true if self.outermost.contains(&name) => Resolved::Missing,
             true => Resolved::Outside,
         }

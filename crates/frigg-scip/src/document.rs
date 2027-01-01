@@ -19,7 +19,8 @@ pub const IMPLICIT_CALL_SUFFIX: &str = "dispatch:";
 pub struct Document {
     pub path: String,
     pub symbols: Vec<String>,
-    /// Sorted by place. Non-consumers start with a file or module definition at `0..0`.
+    /// Sorted by place, with definitions before references at the same span.
+    /// Non-consumers start with a file or module definition at `0..0`.
     pub occurrences: Vec<Occurrence>,
     pub declarations: Vec<Declaration>,
 }
@@ -145,6 +146,9 @@ impl<'a> Definition<'a> {
 }
 
 /// Collects occurrences in any order using half-open byte ranges into the source text.
+/// Use UTF-8 character boundaries: [`Self::open`] and [`Self::outside`] take their
+/// spelling from that slice. Report each meaning of a shared span; identical
+/// occurrences collapse.
 ///
 /// Exhausted project or file budgets force subsequent references open and suppress
 /// definition relationships. Emit definitions first: the document size limit drops
@@ -203,7 +207,8 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// Defines a target. Use `0..0` for a module representing the file itself.
+    /// Defines a target. A module definition at `0..0` replaces the synthetic
+    /// file definition that non-consumers would otherwise receive.
     pub fn define(&mut self, at: Range<usize>, target: impl Into<Target>, what: Definition<'_>) {
         let Some(symbol) = self.symbol(target.into()) else {
             return;
@@ -342,12 +347,14 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// Annotate a possible binding without adding a navigable reference.
+    /// Marks a possible binding at a byte offset. This zero-width annotation
+    /// does not replace the occurrence for the written name.
     pub fn open_candidate(&mut self, at: usize, target: impl Into<Target>) {
         self.mark_target(at, target.into(), crate::open_candidate_symbol);
     }
 
-    /// A mutable store can hide calls through other names, even in a complete index.
+    /// Marks a callback stored for later use. A mutable store can hide calls
+    /// through other names, but the store itself is not a call.
     pub fn escape(&mut self, at: usize, target: impl Into<Target>) {
         self.mark_target(at, target.into(), crate::escape_symbol);
     }

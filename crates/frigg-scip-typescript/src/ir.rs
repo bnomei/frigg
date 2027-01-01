@@ -4,8 +4,8 @@
 //! [`Unit`], declarations, types and expressions refer to each other by index. Stored
 //! indices are untrusted: lookups must handle missing entries and cycles.
 //!
-//! Local resolution uses the full file. [`crate::facts`] retains only cross-file dependencies,
-//! omitting function bodies when an explicit return type suffices.
+//! Local resolution uses the full file. [`crate::facts`] can drop return expressions
+//! when an annotation supplies the type, unless they identify a returned callback.
 
 use std::sync::LazyLock;
 
@@ -659,7 +659,8 @@ impl Default for Unit {
     }
 }
 
-/// The bit of a name in [`Flow::names`].
+/// A shared bit in [`Flow::names`]. A clear bit rules out a name, but a set bit
+/// cannot identify a binding because different names can hash to the same bit.
 pub(crate) fn name_bit(name: Name) -> u64 {
     use std::hash::BuildHasher;
 

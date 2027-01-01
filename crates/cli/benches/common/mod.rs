@@ -1,6 +1,6 @@
-//! Shared and isolated fixture workspaces, SCIP data, and attached MCP sessions for benchmarks.
-
 #![allow(dead_code, clippy::panic)]
+
+//! Fixture workspaces, SCIP data, and attached MCP sessions for benchmarks.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ pub(crate) struct BenchServerSession {
     pub repository_id: String,
 }
 
+/// Reuse one workspace per process. Use `fresh_fixture_root` for edits or cold runs.
 pub(crate) fn fixture_root() -> &'static PathBuf {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -90,6 +91,7 @@ pub(crate) fn fresh_fixture_root(label: &str) -> PathBuf {
     root
 }
 
+/// Attach `root` as the session default so timed tool calls exclude workspace setup.
 pub(crate) fn attached_server_session(config: FriggConfig, root: &Path) -> BenchServerSession {
     let runtime = Builder::new_current_thread()
         .enable_all()

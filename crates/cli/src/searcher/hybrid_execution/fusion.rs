@@ -175,6 +175,8 @@ pub(super) fn run_hybrid_fusion(
     })
 }
 
+/// Match counts measure overlap with final files, not agreement on the winning anchor.
+/// Graph candidate and hit counts describe the seed window; `hits` holds the expansion.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_hybrid_channel_results(
     lexical_output: SearchExecutionOutput,
@@ -270,6 +272,8 @@ pub(super) fn merge_execution_diagnostics(
     base.entries.dedup();
 }
 
+/// Reserve the front of the seed window for witnesses. A text hit at the same
+/// location with the same excerpt must not spend another slot.
 pub(super) fn merged_ranking_matches_with_witness(
     lexical_matches: &[TextMatch],
     witness_matches: &[TextMatch],

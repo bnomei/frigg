@@ -1060,6 +1060,7 @@ async fn document_symbols_lists_deeply_nested_symbols_under_the_last_outline_lev
     assert_eq!(outline.len(), 2_951);
     let last = &outline[2_950];
     assert_eq!(last.symbol, "f2999");
+    // The depth cap flattens the outline, not the lexical parent recorded in `container`.
     assert_eq!(last.container.as_deref(), Some("f2998"));
     assert!(outline.iter().all(|symbol| symbol.children.is_empty()));
 

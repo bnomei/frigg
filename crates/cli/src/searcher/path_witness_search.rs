@@ -172,6 +172,9 @@ impl TextSearcher {
         Ok(recall.output)
     }
 
+    /// Rank paths across repositories before loading excerpts. The intent sets the
+    /// materialization budget, so this pool can exceed `limit`. Its `total_matches`
+    /// counts materialized witnesses, not all eligible paths or text occurrences.
     pub(super) fn search_path_witness_recall_in_universe<'a>(
         &self,
         query_text: &str,
@@ -313,6 +316,8 @@ impl TextSearcher {
             .projected_path_witness_candidates_for_repository(repository, base_repository, scores)
     }
 
+    /// Narrow the first lexical pass per repository, reserving slots for overlay
+    /// evidence. `None` tells the caller to scan the original universe instead.
     pub(super) fn build_overlay_aware_path_witness_seed_universe(
         &self,
         inputs: &PathWitnessInputs,

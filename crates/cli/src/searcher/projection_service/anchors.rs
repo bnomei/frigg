@@ -121,7 +121,8 @@ impl AnchorsByPath {
         Self { changed, stored }
     }
 
-    /// Reads a changed file on first use.
+    /// Read a changed file on first use. An empty live anchor set still replaces
+    /// the stored sketches rather than falling back to the snapshot.
     pub(in crate::searcher) fn get(&self, path: &str) -> Option<impl Iterator<Item = Anchor<'_>>> {
         let block = match self.changed.rows_of(path) {
             Some(rows) => &rows.anchors,

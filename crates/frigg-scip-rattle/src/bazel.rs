@@ -1,5 +1,7 @@
-//! Read the literal subset of Bazel's Starlark shared with Python syntax. We never
-//! evaluate expressions, load extensions or infer dependencies from name matches.
+//! Build Rattle's crate graph from literal Bazel rules and repository source links.
+//! A matching crate name alone never establishes a dependency. Only rules loaded
+//! from `//bazel:rules.bzl` can supply the implicit `core` edge. The Python grammar
+//! reads a subset of Starlark without evaluating expressions or loading extensions.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,6 +93,7 @@ pub(super) fn workspace(sources: &[Source<Facts>]) -> Workspace {
         }
     }
     for (root, rule) in &roots {
+        // A nested MODULE.bazel changes which repository `//` labels refer to.
         let mut base = rule.directory;
         while !base.is_empty() && !paths.contains(join(base, "MODULE.bazel").as_str()) {
             base = base.rsplit_once('/').map_or("", |(parent, _)| parent);

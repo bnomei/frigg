@@ -1,4 +1,5 @@
-//! Reads the tables and lexers of a generated `parser.c` into a [`Grammar`].
+//! Reconstructs a [`Grammar`] from the static arrays, lexer functions and
+//! `TSLanguage` initializer in Tree-sitter's generated `parser.c`.
 
 use std::collections::HashMap;
 
@@ -6,7 +7,7 @@ use crate::Result;
 use crate::lexer::{CharacterSet, Lexer, read_lexer};
 use crate::token::{Token, Tokens};
 
-/// The contents of one `parser.c`. Names and layouts are those of `TSLanguage` in `parser.h`.
+/// Grammar data before table compression, using `TSLanguage` names and layouts from `parser.h`.
 #[derive(Default)]
 pub(crate) struct Grammar {
     /// The part of `tree_sitter_<function>` that names the grammar in C.
@@ -111,7 +112,8 @@ impl Grammar {
         Ok(reader.grammar)
     }
 
-    /// Checks array lengths against the grammar's declared counts.
+    /// Checks array lengths against declared counts and requires an external
+    /// scanner exactly when the grammar declares external tokens.
     fn check(&self) -> Result<()> {
         let symbols = self.symbol_count + self.alias_count;
         let fielded_productions = match self.field_count {

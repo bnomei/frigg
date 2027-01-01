@@ -15,6 +15,8 @@ impl FriggMcpServer {
         &self,
         repository_id: &str,
     ) {
+        // Removal targets one repository, but the shared epoch also rejects cache hits
+        // and in-flight inserts from the previous epoch in every scope.
         self.cache_state
             .repository_response_freshness_cache_epoch
             .fetch_add(1, Ordering::AcqRel);
@@ -273,6 +275,9 @@ impl FriggMcpServer {
         status.map_err(|err| err.to_string())
     }
 
+    /// Derive cache scopes and pagination versions for the entire request. A live walk
+    /// can supply a version for pagination even when the answer cannot be cached.
+    /// Reusing the assessment itself requires a watch lease on every repository.
     pub(in crate::mcp::server) fn repository_response_cache_freshness(
         &self,
         workspaces: &[AttachedWorkspace],
@@ -969,6 +974,8 @@ impl FriggMcpServer {
         self.maybe_spawn_workspace_precise_generation(workspace, changed_paths, deleted_paths)
     }
 
+    /// Prefer actual SCIP ingest coverage to generator status. A failed generator does
+    /// not rule out a usable artifact already present in the workspace.
     pub(in crate::mcp::server) fn workspace_precise_summary_for_workspace(
         &self,
         workspace: &AttachedWorkspace,

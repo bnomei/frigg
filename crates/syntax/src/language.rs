@@ -1,4 +1,5 @@
-//! Lookups in the tables of a grammar (`language.c`).
+//! Resolves parser actions, symbol aliases and child fields from shared grammar
+//! tables (`language.c`). Each parser caches its own state and symbol lookups.
 
 use frigg_syntax_tables::{
     BUILTIN_SYM_END, BUILTIN_SYM_ERROR, FieldId, FieldMapEntry, LanguageFn, LanguageTables,
@@ -53,6 +54,7 @@ impl std::hash::Hash for Language {
 }
 
 impl Language {
+    /// Resolves a grammar crate's [`LanguageFn`], decoding its tables on first use.
     #[must_use]
     pub fn new(language: LanguageFn) -> Self {
         Self {
@@ -65,13 +67,13 @@ fn is_error_symbol(symbol: Symbol) -> bool {
     symbol >= BUILTIN_SYM_ERROR_REPEAT
 }
 
-/// The number of symbols, with the names that only aliases have.
+/// Number of symbol IDs, including those used only by aliases.
 pub(crate) fn symbol_count(language: &LanguageTables) -> usize {
     (language.symbol_count + language.alias_count) as usize
 }
 
-/// The entry of the parse table: the place of an action list for a token, and the next state for
-/// any other symbol. 0 means that the symbol cannot follow.
+/// Returns an action-list offset for a token or a successor state for a nonterminal.
+/// Zero means the symbol cannot follow in this state.
 #[inline]
 pub(crate) fn lookup(language: &LanguageTables, state: StateId, symbol: Symbol) -> u16 {
     let Some(small_state) = u32::from(state).checked_sub(language.large_state_count) else {
@@ -272,8 +274,8 @@ pub(crate) fn public_symbol(language: &LanguageTables, symbol: Symbol) -> Symbol
     }
 }
 
-/// The symbol with this name, or 0. C compares only the length of `name`, so every start of
-/// `ERROR` finds the error symbol.
+/// Returns the public symbol or 0. C compares only `name.len()` bytes, so any
+/// prefix of `ERROR` resolves to the error symbol in a named pattern.
 pub(crate) fn symbol_for_name(language: &LanguageTables, name: &[u8], named: bool) -> Symbol {
     if named && b"ERROR".starts_with(name) {
         return BUILTIN_SYM_ERROR;

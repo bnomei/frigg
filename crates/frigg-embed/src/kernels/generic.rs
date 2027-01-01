@@ -79,6 +79,8 @@ unsafe fn tile<S: Simd, const ROWS: usize, const VECTORS: usize>(
     out: *mut f32,
     out_stride: usize,
 ) {
+    // SAFETY: `multiply` passes ROWS complete rows of `left` and `out`. At each
+    // depth step the packed right panel spans exactly VECTORS full SIMD loads.
     unsafe {
         let mut sums = [[S::splat(0.0); VECTORS]; ROWS];
         for (row, sums) in sums.iter_mut().enumerate() {
@@ -116,6 +118,7 @@ unsafe fn exp<S: Simd>(x: S::Vector) -> S::Vector {
     // ln 2, split so that n times the first part is exact.
     const LN_2_HIGH: f32 = 355.0 / 512.0;
     const LN_2_LOW: f32 = (std::f64::consts::LN_2 - 355.0 / 512.0) as f32;
+    // SAFETY: softmax and GELU dispatch only to instruction sets supported by the host.
     unsafe {
         let shifted = S::mul_add(x, S::splat(std::f32::consts::LOG2_E), S::splat(ROUND));
         let n = S::sub(shifted, S::splat(ROUND));
@@ -139,6 +142,7 @@ unsafe fn exp<S: Simd>(x: S::Vector) -> S::Vector {
 /// Coefficients are in ascending order of degree.
 #[inline(always)]
 unsafe fn polynomial<S: Simd, const N: usize>(x: S::Vector, coefficients: [f32; N]) -> S::Vector {
+    // SAFETY: all arithmetic uses the same CPU features as the caller's SIMD kernel.
     unsafe {
         let mut sum = S::splat(coefficients[N - 1]);
         for coefficient in coefficients[..N - 1].iter().rev() {
@@ -151,6 +155,8 @@ unsafe fn polynomial<S: Simd, const N: usize>(x: S::Vector, coefficients: [f32; 
 #[inline(always)]
 pub(super) unsafe fn softmax<S: Simd>(values: &mut [f32], scale: f32) {
     let start = values.as_mut_ptr();
+    // SAFETY: `Kernels::softmax` requires a nonempty slice of whole panels,
+    // so every pass can read and write a full vector at the last offset.
     unsafe {
         let mut max = S::splat(f32::NEG_INFINITY);
         for at in (0..values.len()).step_by(S::LANES) {
@@ -186,6 +192,7 @@ unsafe fn lanes<S: Simd>(vector: S::Vector) -> impl Iterator<Item = f32> {
 pub(super) unsafe fn gelu<S: Simd>(values: &mut [f32]) {
     let start = values.as_mut_ptr();
     for at in (0..values.len()).step_by(S::LANES) {
+        // SAFETY: `Kernels::gelu` requires whole panels, so the last vector fits.
         unsafe {
             let x = S::load(start.add(at));
             let zero = S::splat(0.0);
@@ -227,6 +234,8 @@ pub(super) unsafe fn add_and_normalize<S: Simd>(
     const EPSILON: f32 = 1e-12;
     let count = row.len() as f32;
     let start = row.as_mut_ptr();
+    // SAFETY: `Kernels::add_and_normalize` checks that all four slices have
+    // the same length in whole panels. Each offset covers a full vector in each slice.
     unsafe {
         let mut sum = S::splat(0.0);
         for at in (0..row.len()).step_by(S::LANES) {

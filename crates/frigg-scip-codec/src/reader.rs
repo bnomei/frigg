@@ -59,7 +59,9 @@ impl<R: Read + Seek> ScipIndexReader<R> {
         Ok((count, documents))
     }
 
-    /// Replaces the buffer contents with the requested range. Short reads are errors.
+    /// Loads a body range from [`Self::find_documents`], replacing the buffer contents.
+    /// Apply any byte limit first: this reserves space for the entire range. A short
+    /// read returns [`io::ErrorKind::UnexpectedEof`].
     pub fn read(&mut self, part: Range<usize>, bytes: &mut Vec<u8>) -> io::Result<()> {
         bytes.clear();
         bytes.reserve(part.len());
@@ -75,15 +77,20 @@ impl<R: Read + Seek> ScipIndexReader<R> {
     }
 }
 
-/// Unit of the document's line-relative column offsets.
+/// Unit of the document's line-relative column offsets. The reader preserves
+/// these offsets; conversion to UTF-8 bytes requires the source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnUnit {
     Byte,
+    /// UTF-16 code units, counting a surrogate pair as two.
     Utf16,
+    /// Unicode scalar values, not grapheme clusters.
     Char,
 }
 
 /// Independent passes over one borrowed document for metadata, occurrences and symbols.
+/// Stop a pass at the first wire error: a malformed header can leave the iterator
+/// at the same byte. A successful metadata pass does not validate nested records.
 #[derive(Clone, Copy)]
 pub struct ScipDocumentReader<'a> {
     body: Message<'a>,
@@ -118,12 +125,16 @@ impl<'a> ScipDocumentReader<'a> {
         Ok(found)
     }
 
+    /// Decodes occurrences in wire order. A typed range takes precedence over the
+    /// legacy coordinate list regardless of field order.
     pub fn occurrences(self) -> impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>> {
         let mut body = self.body;
         std::iter::from_fn(move || next_message(&mut body, field::document::OCCURRENCES))
             .map(|message| ScipOccurrenceRecord::decode(message?))
     }
 
+    /// Decodes symbol descriptions and their outgoing relationships. Symbols
+    /// mentioned only in occurrences have no record in this pass.
     pub fn symbols(self) -> impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>> {
         let mut body = self.body;
         std::iter::from_fn(move || next_message(&mut body, field::document::SYMBOLS))
@@ -225,7 +236,9 @@ impl ScipRangeRecord {
         self.length = self.length.saturating_add(1);
     }
 
-    /// Returns `None` rather than truncating an oversized range.
+    /// Returns raw coordinates, or `None` for more than four values. Callers must
+    /// check for `[line, start, end]` or `[start_line, start, end_line, end]`
+    /// and reject negative or reversed positions.
     pub fn values(&self) -> Option<&[i64]> {
         self.values.get(..self.length)
     }

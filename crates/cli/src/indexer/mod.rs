@@ -89,7 +89,8 @@ const SEMANTIC_CHUNK_MAX_CHARS: usize = 2_400;
 pub(crate) const MANY_CHANGED_FILES: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// Stable file identity used to decide whether repository content changed between snapshots.
+/// Manifest entry used to compute snapshot identity. The path, size and mtime
+/// count alongside the BLAKE3 digest, so touching a file can change the snapshot id.
 pub struct FileDigest {
     pub path: PathBuf,
     pub size_bytes: u64,
@@ -204,9 +205,11 @@ pub struct ManifestBuildDiagnostic {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Path-ordered digests and any non-fatal failures from the same workspace walk.
 pub struct ManifestBuildOutput {
     pub entries: Vec<FileDigest>,
-    /// Unix time in nanoseconds. Each entry has the hash that its file had at this time or later.
+    /// Lower bound on when these hashes were checked, in Unix nanoseconds. Pass it
+    /// only with these entries; `None` rules out skipping reads based on metadata.
     pub files_checked_at_ns: Option<u64>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
     /// Unfollowed Rattle module links, never part of the saved manifest.

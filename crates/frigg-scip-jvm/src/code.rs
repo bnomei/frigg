@@ -1,4 +1,8 @@
 //! Resolves expressions and local names with flow-sensitive types and implicit receivers.
+//!
+//! Project construction runs the expression resolver on retained bodies without emitting
+//! links. File resolution also sees local bodies and can infer types that depend on
+//! captured variables without publishing them to the project index.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -440,6 +444,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             self.push_class(index);
             for member in &class.members {
                 self.member(*member);
+                // A depth failure inside a local class can still affect the enclosing body.
                 if self.frames.is_empty() {
                     self.view.cache.mend();
                 }
@@ -530,7 +535,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 }),
             });
         }
-        // The parameters of the main constructor are known wherever a new object is made.
+        // Kotlin property initializers and `init` blocks see primary constructor parameters.
         let is_made_with = self.view.is_kotlin()
             && (member.flags.has(Flags::PRIMARY) && member.kind == MemberKind::Initializer
                 || member.kind == MemberKind::Property);
@@ -560,7 +565,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
         self.leave(&mark);
         if more.getter.is_some() || more.setter.is_some() {
-            // They run later, and see the value instead of the parameters of the constructor.
+            // Accessors see the backing `field`, not the constructor's parameter scope.
             let mark = self.enter();
             self.add_values(index);
             let ty = written.unwrap_or_else(|| found.clone());
@@ -998,6 +1003,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             let code = self.code;
             let mut links = Vec::new();
             let mut at = id;
+            // Iteration avoids the depth limit, so charge each edge even on a cycle in stored facts.
             while let Some(first) = code.exprs.get(at.at()).and_then(first_part) {
                 if !view.spend(0) {
                     return On::Open;

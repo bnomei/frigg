@@ -1,4 +1,6 @@
 //! Per-file Go name resolution and lazy type evaluation across package boundaries.
+//! A referenced declaration supplies its own imports and lexical scope, but project
+//! package lookups still use the requesting file's build constraints.
 //! Exhausted work or recursion budgets leave dependent names open and types unknown.
 
 use std::cell::Cell;

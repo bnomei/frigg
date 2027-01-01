@@ -1,4 +1,4 @@
-//! Storage and indexing failures reported through the CLI and MCP.
+//! Errors shared by the CLI and MCP for workspace access, indexing, storage, and retrieval.
 
 use std::path::PathBuf;
 

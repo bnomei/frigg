@@ -1,5 +1,5 @@
-//! Context savings estimates for MCP responses and opt-in `.frigg/context.jsonl` summaries.
 #![allow(dead_code)]
+//! Context savings estimates for MCP responses and opt-in `.frigg/context.jsonl` summaries.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::fs::{File, OpenOptions};
@@ -697,7 +697,8 @@ pub(crate) fn append_context_efficiency_log_row(
     Ok(())
 }
 
-/// Summarizes `.frigg/context.jsonl` for each root. Missing logs contribute zero events.
+/// Summarize `.frigg/context.jsonl` for each root. Missing logs contribute zero events.
+/// Skip malformed JSON rows and invalid timestamps, but propagate file read errors.
 pub fn summarize_context_logs_for_roots(
     roots: &[PathBuf],
     window: &ContextSummaryWindow,

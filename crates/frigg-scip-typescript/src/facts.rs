@@ -1,5 +1,6 @@
-//! Prunes file IR to exports and their transitive type dependencies. Other top-level
-//! declarations retain only the names needed for symbol construction.
+//! Prunes file IR to the declarations needed for cross-file resolution. Exports,
+//! script globals and ambient declarations retain their transitive dependencies.
+//! Other top-level declarations need only enough information to construct symbol keys.
 
 use std::collections::VecDeque;
 

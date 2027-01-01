@@ -13,8 +13,9 @@ pub(crate) fn is_template(path: &str) -> bool {
     path.ends_with(".blade.php")
 }
 
-/// Named PHP functions in Blade, anchored at the same name as the resolver and
-/// extending through the body. Only return spans copied from a single template fragment.
+/// Find named PHP functions in Blade. Each byte range starts at the function name
+/// in the original template and extends through the body. Skip declarations with
+/// parse errors or spanning more than one verbatim fragment.
 pub fn blade_function_definitions(source: &str) -> Vec<(&str, Range<usize>)> {
     const KEYWORD: &[u8] = b"function";
     if !source
@@ -111,7 +112,8 @@ struct Reader<'s> {
     open: Vec<Open>,
 }
 
-/// Isolate malformed PHP so its names can be marked open without affecting other fragments.
+/// Isolate malformed PHP for open-name lookup so unmatched delimiters cannot
+/// consume adjacent fragments.
 pub(crate) fn broken_code(source: &str, code: &Range<usize>) -> Code {
     let mut out = Code {
         text: START.to_owned(),

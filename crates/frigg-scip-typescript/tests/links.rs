@@ -1,6 +1,7 @@
 //! Inline expectations for TypeScript links. `// run = Base#run().` checks the first `run`
 //! on that line. ` & ` joins targets, `?` means open, `-` means outside the project and
-//! `nothing` expects no occurrence.
+//! `nothing` expects no occurrence. Zero-width markers such as callback candidates
+//! do not count as links.
 
 use std::collections::BTreeSet;
 

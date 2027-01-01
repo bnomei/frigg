@@ -1,4 +1,5 @@
-//! Guardrail candidate selection, insertion, and selection-score comparison helpers.
+//! Compare grouped evidence and raw witness hits against the same selection coverage,
+//! then promote candidates without exceeding the result limit.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -70,6 +71,7 @@ impl<'e> GuardrailCandidate<'e> {
     }
 }
 
+/// Prefer grouped evidence over a raw witness on a tie.
 pub(super) fn choose_best_candidate<T>(
     grouped_candidate: Option<T>,
     witness_candidate: Option<T>,
@@ -88,6 +90,8 @@ pub(super) fn choose_best_candidate<T>(
     }
 }
 
+/// Replace the last eligible match even below the limit. Append only when no slot
+/// is replaceable and the selection has room.
 pub(super) fn insert_guardrail_candidate(
     mut matches: Vec<HybridRankedEvidence>,
     candidate: Option<HybridRankedEvidence>,
@@ -207,6 +211,8 @@ pub(super) fn selection_guardrail_score_for_path(
         .unwrap_or(f32::NEG_INFINITY)
 }
 
+/// Companion-test fit, live navigation, and language locality can outweigh the
+/// selection score. `Greater` favors the left candidate.
 pub(super) fn selection_guardrail_cmp(
     left: &GuardrailCandidate<'_>,
     right: &GuardrailCandidate<'_>,

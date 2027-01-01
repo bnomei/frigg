@@ -1,4 +1,7 @@
 //! Session workspace visibility, adoption rollback, watch leases, and repository release.
+//!
+//! Registration keeps a root known to the runtime. A session can see startup roots before
+//! adoption, but naming one in a read request does not grant access to it.
 
 use super::*;
 
@@ -95,6 +98,7 @@ impl FriggMcpSessionStateInner {
             watch_runtime.release_lease(repository_id);
         }
         if released_by_all.is_some() {
+            // An attach may have pinned or adopted the root while the registry was unlocked.
             runtime_state
                 .workspace_registry
                 .write()
@@ -477,6 +481,8 @@ impl FriggMcpServer {
         set_default: bool,
     ) -> Result<WorkspaceAdoption, ErrorData> {
         self.record_use(workspace);
+        // Visibility checks take the registry lock first. Release the adoption lock
+        // before acquiring a lease or updating the registry.
         let newly_adopted = {
             let mut adopted = self
                 .session_state
@@ -740,6 +746,8 @@ impl FriggMcpServer {
         )
     }
 
+    /// Resolve the tool's read scope and record repository use. Without an id or default,
+    /// a stateful call can span all adoptions; a sessionless call must select one root.
     pub(super) fn attached_workspaces_for_repository(
         &self,
         repository_id: Option<&str>,
@@ -834,6 +842,7 @@ impl FriggMcpServer {
             ));
         }
 
+        // An explicit close disables working-directory fallback, not startup-root selection.
         if adopted_repository_ids.is_empty() {
             let auto_adoptable_workspaces = self.auto_adoptable_workspaces();
             if let [workspace] = auto_adoptable_workspaces.as_slice() {

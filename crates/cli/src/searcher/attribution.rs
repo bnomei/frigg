@@ -9,7 +9,7 @@ use serde::Serialize;
 pub struct SearchStageSample {
     /// Wall-clock microseconds spent in the stage.
     pub elapsed_us: u64,
-    /// Records or candidates entering the stage.
+    /// Input count or search budget, in the units of this stage.
     pub input_count: usize,
     /// Records or candidates leaving the stage.
     pub output_count: usize,
@@ -25,25 +25,26 @@ impl SearchStageSample {
     }
 }
 
-/// Stage-by-stage attribution for a full hybrid retrieval run, from candidate intake through
-/// final diversification.
+/// Hybrid retrieval timings are not additive: the scan interval includes semantic
+/// retrieval and any witness recall. Diversification ends before guardrails and
+/// named-symbol promotion.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct SearchStageAttribution {
     /// Manifest and filesystem candidate discovery.
     pub candidate_intake: SearchStageSample,
     /// Snapshot freshness validation against stored provenance.
     pub freshness_validation: SearchStageSample,
-    /// Lexical seed scan over the candidate universe.
+    /// Candidate files to retained lexical matches, including named-symbol hits.
     pub scan: SearchStageSample,
-    /// Path-witness frontier scoring and recall.
+    /// Path-witness frontier selection and excerpt loading, excluding seed preparation.
     pub witness_scoring: SearchStageSample,
     /// Graph expansion from lexical seeds and projected relations.
     pub graph_expansion: SearchStageSample,
-    /// Query embedding and vector top-k retrieval.
+    /// Semantic search budget to distinct retained documents before fusion.
     pub semantic_retrieval: SearchStageSample,
     /// Multi-channel score blending into ranked anchors.
     pub anchor_blending: SearchStageSample,
-    /// Coverage grouping before diversification.
+    /// Ranked anchors to distinct repository paths before coverage grouping.
     pub document_aggregation: SearchStageSample,
     /// Intent-aware final match selection.
     pub final_diversification: SearchStageSample,

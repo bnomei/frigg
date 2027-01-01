@@ -17,7 +17,7 @@ impl<'a> Resolver<'a, '_> {
         self.as_type(value)
     }
 
-    /// Resolves a value expression to its runtime type.
+    /// Infers the static type of a value without defaulting untyped constants.
     pub(crate) fn value(&mut self, expr: &'a Expr) -> Ty {
         let value = self.expr(expr);
         self.as_value(value)

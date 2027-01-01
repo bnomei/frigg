@@ -1,5 +1,7 @@
 //! MCP cache policies, repository freshness keys, file snapshots, and session result bindings.
 //! `server::session_result_cache` manages expiry and invalidation of the session entries.
+//! Sessionless HTTP tracks file revisions per open repository and carries the page offset
+//! in the continuation token instead of caching it.
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};

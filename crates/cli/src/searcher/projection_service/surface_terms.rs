@@ -189,7 +189,8 @@ impl SurfaceTerms {
         QuestionTerms { matches }
     }
 
-    /// Match exact terms in caller order for each requested path.
+    /// Match exact terms in caller order. Skip paths without a row; return `None`
+    /// for a row without a match so the graph channel can still try its file stem.
     pub(in crate::searcher) fn first_exact_terms<'p, 't>(
         &self,
         paths: impl Iterator<Item = &'p str>,

@@ -162,6 +162,8 @@ impl<'a> Resolver<'a, '_> {
     }
 
     fn define_variables(&mut self, left: &'a [Expr], right: &'a [Expr]) {
+        // In `x, y := x, f()`, the right-hand `x` sees the old scope even if the
+        // left-hand `x` introduces a new binding that shadows it.
         let types = self.types_of(right, left.len());
         self.declare_variables(left, &types);
     }

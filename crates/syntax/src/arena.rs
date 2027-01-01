@@ -551,8 +551,8 @@ impl Arena {
         total
     }
 
-    /// Whether a stack need not keep both of two trees that end at the same position. Each comes
-    /// with the position of the stack node below it.
+    /// Tests whether a stack merge can keep just one of two trees ending at the
+    /// same position. Predecessor offsets account for padding before each tree.
     pub(crate) fn is_equivalent(&self, left: (NodeId, u32), right: (NodeId, u32)) -> bool {
         let ((left, left_position), (right, right_position)) = (left, right);
         if left == right {
@@ -677,7 +677,8 @@ impl Renames {
     }
 }
 
-/// The states of the external scanner that the tokens of a file have.
+/// Serialized scanner snapshots for one parse. Tokens refer to snapshots by
+/// index, but stack versions compare their bytes, not their indices.
 pub(crate) struct ScannerStates {
     bytes: Vec<u8>,
     /// Where each state ends. State 0 is empty.

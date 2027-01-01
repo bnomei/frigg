@@ -150,7 +150,8 @@ impl<'a> FoundRows<'a> {
     }
 }
 
-/// Inspects the syntax-tree neighborhood around one byte offset in source.
+/// Inspects the root when both coordinates are omitted. Otherwise supply a one-based
+/// line and byte column together. Missing lines are errors; columns clamp to line end.
 pub fn inspect_syntax_tree_in_source(
     language: SymbolLanguage,
     path: &Path,
@@ -174,7 +175,8 @@ pub fn inspect_syntax_tree_in_source(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// Inspects a syntax-tree neighborhood and proposes follow-up structural searches.
+/// Uses the coordinates of [`inspect_syntax_tree_in_source`]. `path` selects the grammar
+/// variant; `display_path` scopes file-specific follow-up queries.
 pub fn inspect_syntax_tree_with_follow_up_in_source(
     language: SymbolLanguage,
     path: &Path,

@@ -9,7 +9,8 @@ pub(crate) enum Token<'a> {
     Number(i64),
     String(String),
     Punct(&'static str),
-    /// `#define NAME <number>`. Other preprocessor lines are skipped.
+    /// `#define NAME <number>`. Other single-line directives are ignored;
+    /// continued directives are unsupported.
     Define(&'a str, i64),
 }
 

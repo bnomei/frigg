@@ -1,4 +1,6 @@
-//! Definition and declaration responses share a cursor lookup before falling back to name search.
+//! Resolve definition and declaration anchors from issued targets, names or source locations.
+//! Cursor queries share a SCIP lookup and language-specific fallbacks. A missing
+//! binding can yield recovery actions without a definition row.
 
 use super::*;
 use crate::indexer::SymbolKind;
@@ -879,6 +881,8 @@ impl FriggMcpServer {
         Some(receiver[1].to_owned())
     }
 
+    /// Suggest checks for an unresolved name in a single repository. Build inputs,
+    /// schemas and resource paths guide the search but do not establish a binding.
     fn recover_unresolved_source(
         &self,
         (corpora, graph): (&[Arc<RepositorySymbolCorpus>], Option<&SymbolGraph>),
@@ -2573,6 +2577,8 @@ impl FriggMcpServer {
         )
     }
 
+    /// Return definition sites as declaration anchors (`definition_anchor_v1`),
+    /// not every reference to the symbol. Label outline fallbacks as heuristic.
     pub(in crate::mcp::server) async fn find_declarations_impl(
         &self,
         mut params: FindDeclarationsParams,

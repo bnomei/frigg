@@ -32,6 +32,7 @@ struct StatusRepository {
 }
 
 /// Prints local storage readiness without starting MCP, adopting a session, or acquiring a watch.
+/// Storage errors appear in the affected repository's status rather than failing the command.
 pub(crate) fn run_status_command(config: &FriggConfig, json: bool) -> Result<(), Box<dyn Error>> {
     let snapshot = build_status_snapshot(config);
     if json {
@@ -81,6 +82,7 @@ fn build_status_snapshot(config: &FriggConfig) -> StatusSnapshot {
     }
 }
 
+// Ready means a manifest exists under the current schema, not that it matches the live files.
 fn inspect_storage(root: &std::path::Path, repository_id: &str) -> WorkspaceStorageSummary {
     let db_path = match resolve_provenance_db_path(root) {
         Ok(path) => path,

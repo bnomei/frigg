@@ -5,7 +5,8 @@ use std::borrow::Cow;
 
 use rustc_hash::FxHashMap;
 
-/// Texts by number.
+/// Block-local string IDs follow insertion order. Both the number of strings
+/// and the combined byte length must fit in `u32`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(in crate::searcher) struct Texts {
     joined: Box<str>,

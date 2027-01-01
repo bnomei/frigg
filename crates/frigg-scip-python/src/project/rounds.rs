@@ -52,8 +52,9 @@ struct Rounds<'a> {
     outputs: Vec<Output>,
     /// Slot-to-writer mapping fixed by the first round.
     writers: Graph,
-    /// Initial readers of slots and classes plus dependencies discovered in later rounds.
+    /// Readers of slots and classes observed in the first round.
     readers: Graph,
+    /// Later rounds can discover new dependencies as receiver types become known.
     new_readers: FxHashMap<u32, Vec<u32>>,
     changes: Vec<u8>,
     /// Cumulative work and per-file limits.

@@ -1,6 +1,7 @@
 //! Index tracked Python files: `links <root> [state] [links.tsv]`.
 //!
-//! Reads and replaces optional state (`-` disables it). The TSV covers only newly resolved files:
+//! Reads and replaces optional state (`-` disables it). Reuse assumes edits change the
+//! modification time or file size. The TSV covers only newly resolved files:
 //! path, range, role (`D` definition, `R` reference, `I` implementation) and symbol. `I` pairs
 //! the definition range with the implemented symbol. `SHOW=<path>` prints the matching document.
 

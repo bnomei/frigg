@@ -1,4 +1,6 @@
 //! Return unused glibc arena memory to the OS after bursts of parallel indexing or search.
+//! Choose one startup mode per process. Each call changes allocator settings and spawns
+//! a detached thread that runs until process exit.
 
 use std::time::{Duration, Instant};
 

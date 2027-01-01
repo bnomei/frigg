@@ -1,10 +1,13 @@
 //! Compiles lexer transitions into ASCII classes and shared non-ASCII range tables.
+//! The first matching rule wins, preserving the order of tests in the generated C lexer.
 
 use std::collections::{BTreeSet, HashMap};
 
 use crate::Result;
 use crate::lexer::{CharacterSet, Condition, LexState, Lexer};
 
+// Match the transition encoding in `frigg-syntax-tables`: the low two bits
+// describe skipping this character and accepting in the destination state.
 const STOP: u16 = u16::MAX;
 const SKIP: u16 = 1;
 const ACCEPT: u16 = 2;

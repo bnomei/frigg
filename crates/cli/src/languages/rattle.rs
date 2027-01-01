@@ -35,8 +35,9 @@ pub(crate) fn is_rattle_test_path(path: &Path) -> bool {
                 }))
 }
 
-/// File modules start below the crate's `src`. Inline modules, types and impls
-/// supply the rest. A local item has no module-level path.
+/// Builds qualified names from one file's symbol indices in source order. File modules
+/// start below the crate's `src`; inline modules, types and impls supply the rest.
+/// A local item has no module-level path.
 pub(crate) fn rattle_symbol_names(
     relative: &str,
     symbols: &[SymbolDefinition],
@@ -103,7 +104,8 @@ pub(super) fn is_program_name(node: frigg_syntax::Node<'_>) -> bool {
     })
 }
 
-/// Limit lexical fallback to actual program tokens, even before SCIP is ready.
+/// Returns zero-based byte offsets of matching program identifiers. Lexical
+/// fallback ignores comments and proof text even before SCIP is ready.
 pub(crate) fn rattle_program_names(source: &str, name: &str) -> HashSet<usize> {
     if !source.contains(name) {
         return HashSet::new();

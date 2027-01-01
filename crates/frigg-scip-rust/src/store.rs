@@ -100,7 +100,8 @@ impl Stored for Span {
     }
 }
 
-/// Persist unevaluated conditions because manifests can change independently.
+/// Cache the item's `cfg` conditions, not the resulting removal masks. A manifest
+/// edit can change feature activation without changing the source declarations.
 impl Written for Removal {
     fn write(&self, _: &mut Out) {}
 }

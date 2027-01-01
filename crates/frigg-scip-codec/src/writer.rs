@@ -75,7 +75,8 @@ pub struct ScipOccurrence<'a> {
     pub symbol_roles: u32,
 }
 
-/// Half-open source range. Lines and columns count from zero, and columns count UTF-8 bytes.
+/// Half-open source range. Lines and columns count from zero, and columns count UTF-8
+/// bytes. Coordinates must fit SCIP's signed `int32` fields; the writer does not check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScipRange {
     pub start_line: u32,
@@ -150,7 +151,8 @@ impl<W: io::Write> ScipWriter<W> {
         Ok(Self { out, buffer })
     }
 
-    /// Appends one document. Write each source file once.
+    /// Appends one document. Write each source file once. An I/O error may leave a
+    /// partial field in the output, so retrying on the same stream is not safe.
     pub fn write_document(&mut self, document: &ScipDocument<'_>) -> io::Result<()> {
         self.buffer.clear();
         put_document(&mut self.buffer, document);
@@ -165,6 +167,8 @@ impl<W: io::Write> ScipWriter<W> {
 }
 
 /// Appends one `Index.documents` field, including the tag and length but no index metadata.
+/// The bytes can be copied directly into an index after its metadata. The same input
+/// requirements as for [`ScipWriter`] apply.
 pub fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
     put_message(out, field::index::DOCUMENTS, |out| {
         put_text(out, field::document::RELATIVE_PATH, document.relative_path);

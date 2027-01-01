@@ -1,4 +1,5 @@
-//! Runtime companion guardrails: surface rescue, test companions, and mixed-support repair.
+//! Recover runtime code crowded out by tests or metadata, and keep plain tests visible
+//! alongside requested examples and benchmarks.
 
 use super::*;
 
@@ -235,6 +236,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
             || candidate.facts.is_generic_runtime_witness_doc
             || candidate.facts.is_frontend_runtime_noise
     });
+    // A generic runtime hit cannot satisfy an explicit Laravel family request.
     let has_satisfied_runtime_rescue = if wants_specific_runtime_family {
         selected.iter().any(satisfies_requested_runtime_family)
     } else {
@@ -485,6 +487,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
             }))
     };
 
+    // Leave a specific CLI test to the CLI guardrail, even if it appears only in witness hits.
     if has_cli_specific_witness_candidate {
         return matches;
     }

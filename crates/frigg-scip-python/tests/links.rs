@@ -6,8 +6,8 @@ use frigg_scip::Occurrence;
 use frigg_scip::check::run;
 use frigg_scip_python::Python;
 
-/// Checks `<<name>>` positions in input order. `-` means no project link, `?` an open name,
-/// and `local N` a local definition on one-based line N.
+/// Checks `<<name>>` positions in input order. `?` marks an open name and `local N`
+/// a local definition on one-based line N. `-` accepts both outside and missing occurrences.
 #[track_caller]
 fn check(files: &[(&str, &str)], expected: &[&str]) {
     let mut wanted = Vec::new();
@@ -1632,8 +1632,8 @@ fn any_line_can_be_the_last_one_that_runs() {
 
 #[test]
 fn unrelated_methods_do_not_exhaust_a_pipeline_with_a_missing_base() {
-    // Repeated lookups of an uncertain attribute used to scan every unrelated
-    // class defining it, cutting off even the pipeline's own declarations.
+    // Repeated misses on `forward` must not spend the pipeline's budget
+    // scanning unrelated classes with the same method name.
     let models = (0..320)
         .map(|i| format!("class Model{i}:\n    def forward(self): ...\n"))
         .collect::<String>();

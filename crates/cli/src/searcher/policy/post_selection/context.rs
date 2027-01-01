@@ -19,6 +19,8 @@ pub(super) struct PostSelectionRuleMeta {
     pub(super) stage: PolicyStage,
 }
 
+/// One query's candidate pools and cached scoring inputs. Coverage belongs to the
+/// current match list and must not be cached across repairs.
 pub(crate) struct PostSelectionContext<'a> {
     pub(super) intent: &'a HybridRankingIntent,
     pub(super) query_text: &'a str,
@@ -200,6 +202,7 @@ impl<'a> PostSelectionContext<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum PostSelectionRepairAction {
     Inserted,
+    /// The candidate took another path's slot. A swap can leave both paths selected.
     Replaced,
 }
 
@@ -212,6 +215,8 @@ pub(crate) struct PostSelectionTraceEvent {
     pub(crate) replaced_path: Option<String>,
 }
 
+/// Guardrail promotions in execution order, not a replay of the final ranking.
+/// Sorting the existing config or test slots does not emit events.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct PostSelectionTrace {
     pub(crate) events: Vec<PostSelectionTraceEvent>,

@@ -179,7 +179,8 @@ fn files_in_another_language_leave_the_names_of_the_project_open() {
     for (path, document) in &without.documents {
         assert_eq!(run_all.documents[path], *document);
     }
-    // The edited module and its importer always change. The page depends only on its words.
+    // The importer asks for all module keys. The page asks only whether its words
+    // exist, so adding `missing` invalidates a cached miss but adding `Other` does not.
     let edited = |line: &str| {
         let mut texts = texts.clone();
         if let Some(text) = texts.get_mut("shapes.toy") {

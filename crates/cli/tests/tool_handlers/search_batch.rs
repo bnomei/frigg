@@ -630,6 +630,7 @@ async fn search_batch_exposes_child_caps_and_never_upgrades_aggregate_truth() {
             && !summary.completeness.complete
             && summary.completeness.total == Some(45)
     }));
+    // Exact probe counts don't tell the merger how many unseen hits overlap.
     assert!(response.completeness.truncated);
     assert!(!response.completeness.complete);
     assert!(

@@ -230,11 +230,12 @@ pub struct TextSearcher {
 
 /// Maximum byte length accepted for a user-supplied regex search pattern.
 pub const MAX_REGEX_PATTERN_BYTES: usize = 512;
-/// Maximum alternation count allowed in a regex search pattern.
+/// Budget for unescaped `|` outside character classes.
 pub const MAX_REGEX_ALTERNATIONS: usize = 32;
-/// Maximum capturing-group count allowed in a regex search pattern.
+/// Budget for group openings, including non-capturing groups and flag scopes.
 pub const MAX_REGEX_GROUPS: usize = 32;
-/// Maximum quantifier count allowed in a regex search pattern.
+/// Budget for unescaped `*`, `+`, `?` and `{` outside character classes. The `?`
+/// in a group prefix also counts.
 pub const MAX_REGEX_QUANTIFIERS: usize = 64;
 /// Compiled-regex size budget passed to the `regex` builder.
 pub const MAX_REGEX_SIZE_LIMIT_BYTES: usize = 1_000_000;
@@ -576,7 +577,7 @@ impl TextSearcher {
         ))
     }
 
-    /// Runs multi-channel hybrid retrieval with default filters.
+    /// Run [`Self::search_hybrid_with_filters`] with the default repository scope.
     pub fn search_hybrid(
         &self,
         query: SearchHybridQuery,
@@ -584,7 +585,9 @@ impl TextSearcher {
         self.search_hybrid_with_filters(query, SearchFilters::default())
     }
 
-    /// Runs hybrid retrieval with repository and language filters.
+    /// Rank and diversify matching files across the filtered repositories. When enabled,
+    /// semantic retrieval can send the query to the configured embedding provider using
+    /// process credentials. Semantic errors degrade the channel unless strict mode is on.
     pub fn search_hybrid_with_filters(
         &self,
         query: SearchHybridQuery,

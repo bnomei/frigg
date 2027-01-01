@@ -1,5 +1,8 @@
-//! Selects Java and Kotlin overloads and infers call results. If an unknown argument type
-//! prevents distinguishing applicable overloads, the call stays open.
+//! Selects overloads under the caller's Java or Kotlin rules and infers call results.
+//!
+//! Defer lambda bodies and callable references until the target signature is known.
+//! If unknown argument types prevent a choice, the call stays open but can still
+//! supply a result type for the next lookup when all remaining candidates agree.
 
 use std::sync::LazyLock;
 
@@ -115,6 +118,8 @@ pub(super) enum Choice<'p> {
 /// Partial substitution of type parameters at a call site.
 struct Bindings {
     free: Vec<Key>,
+    /// `None` can still take a type from a function input. `Some(Ty::Unknown)` records
+    /// an existing constraint that the input must not overwrite.
     found: Vec<Option<Ty>>,
     /// Explicit type arguments such as `listOf<Any>(..)` disable inference.
     is_written: bool,
@@ -138,9 +143,10 @@ impl Bindings {
 
 /// Argument mapping and applicability for one candidate.
 struct Fit {
-    /// The parameter for every argument. The receiver has none.
+    /// `None` maps a Java argument to a Kotlin extension receiver, not a value parameter.
     places: Vec<Option<usize>>,
-    /// Applicability in Java's three overload phases. Kotlin uses a single phase.
+    /// Java tries fixed arity without boxing, then with boxing, then expanded varargs.
+    /// Kotlin uses only the first slot, with its own conversion rules.
     phases: [Likely; 3],
     /// Parameters without a supplied argument.
     missing: usize,
@@ -301,7 +307,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
         for (index, argument) in passed.iter().enumerate() {
             if index == 0 && has_receiver && !is_kotlin {
-                // Java sees the receiver as the first parameter.
+                // `UserKt.greet(user, text)` calls the extension `user.greet(text)`.
                 places.push(None);
                 continue;
             }
@@ -1038,6 +1044,7 @@ impl<'p> Coder<'_, '_, 'p> {
             .iter()
             .filter(|(_, fit)| fit.first(Likely::Maybe).is_some_and(|first| first <= phase));
         let mut rivals = rivals.collect::<Vec<_>>();
+        // Charge the full pairwise comparison before ranking: a prefix can have a false winner.
         if !self.view.spend(rivals.len() * rivals.len()) {
             return Choice::Open(Vec::new());
         }
@@ -1683,7 +1690,8 @@ impl<'p> Coder<'_, '_, 'p> {
         if is_same { first } else { Ty::Unknown }
     }
 
-    /// Common parameter and result expectations for a single lambda argument.
+    /// For a single lambda, keep only the arity and receiver presence shared by all
+    /// candidates' final parameters. Leave input and result types unknown.
     pub(super) fn shape_among(among: &[Candidate<'p>], calling: &Calling) -> Shape {
         let is_lambda = |passed: &&Passed| matches!(passed.what, What::Lambda { .. });
         let mut shapes = among.iter().map(|found| {

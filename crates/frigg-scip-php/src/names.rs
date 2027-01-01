@@ -25,7 +25,7 @@ pub(crate) struct Imports {
     constants: Imported,
 }
 
-/// A duplicate short name maps to `None` rather than selecting one import.
+/// Conflicting targets for the same short name map to `None` rather than picking one.
 type Imported = FxHashMap<Box<str>, Option<Rc<str>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +234,8 @@ impl Imports {
             fallback: None,
         };
         if text.contains('\\') {
+            // Qualified functions and constants use namespace aliases, not `use function`
+            // or `use const`, and never fall back to the global namespace.
             return Some(certain(name(&self.full_class(text)?)));
         }
         if text.len() > MAX_NAME {

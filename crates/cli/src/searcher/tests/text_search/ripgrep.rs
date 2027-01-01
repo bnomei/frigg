@@ -47,6 +47,7 @@ fn literal_search_ripgrep_backend_filters_hits_to_validated_candidate_universe()
     )?;
 
     assert_eq!(output.lexical_backend, Some(SearchLexicalBackend::Ripgrep));
+    // `out_scope.rs` is outside the stored manifest, but still in the live candidate set.
     assert_eq!(
         output.matches,
         vec![

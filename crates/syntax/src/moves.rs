@@ -17,7 +17,8 @@ impl Moves {
         }
     }
 
-    /// Marks `count` entries as used. Returns `false` if the first one already was.
+    /// Marks a whole record as live. Records must not overlap: a marked first
+    /// entry means the entire record was already visited, so this returns `false`.
     pub(crate) fn keep(&mut self, first: u32, count: u32) -> bool {
         let (word, bit) = (first as usize / 64, first % 64);
         if self.used[word] >> bit & 1 != 0 {
@@ -33,7 +34,7 @@ impl Moves {
         true
     }
 
-    /// Has to come after the last [`Moves::keep`] and before the first [`Moves::new_place`].
+    /// Finalizes prefix counts after all [`Moves::keep`] calls and before [`Moves::new_place`].
     pub(crate) fn count(&mut self) {
         let mut count = 0;
         let before = self.used.iter().map(|used| {

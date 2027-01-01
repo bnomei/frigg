@@ -1,3 +1,6 @@
+//! PHP and Blade navigation across framework conventions. A quoted route action or
+//! view include can identify a declaration where an ordinary string cannot.
+
 use super::*;
 
 #[test]

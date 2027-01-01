@@ -36,6 +36,8 @@ pub(crate) fn run_index_command_with_embedding_validation(
     run_index_command_with_output(config, changed, true, &CliOutput::normal())
 }
 
+/// Index roots in order, stopping on index or storage failure. `--validate-embeddings`
+/// audits stored embeddings after indexing. SCIP generator failures do not stop the command.
 pub(crate) fn run_index_command_with_output(
     config: &FriggConfig,
     changed: bool,

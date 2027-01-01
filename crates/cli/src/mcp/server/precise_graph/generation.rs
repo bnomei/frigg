@@ -1097,6 +1097,7 @@ impl FriggMcpServer {
             .any(|path| Self::generator_dirty_path_matches(spec, path))
     }
 
+    /// Resolve public or storage ids for CLI and background tasks without a visibility check.
     pub(super) fn workspace_for_precise_generation(
         &self,
         repository_id: &str,
@@ -1871,6 +1872,8 @@ impl FriggMcpServer {
                     failed = failed.len(),
                     "workspace precise generation finished"
                 );
+                // Use the same lock as task admission so a concurrent edit either joins
+                // this batch of pending work or starts a new task.
                 let pending_after_finish = {
                     let mut pending = server
                         .runtime_state

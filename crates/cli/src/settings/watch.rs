@@ -132,6 +132,7 @@ impl WatchConfig {
     }
 
     /// Explicit `auto` enables stdio and loopback HTTP, unlike the stdio default of `off`.
+    /// Remote HTTP requires an explicit `on`.
     pub fn enabled_for_transport(&self, transport: RuntimeTransportKind) -> bool {
         match self.mode {
             WatchMode::On => true,

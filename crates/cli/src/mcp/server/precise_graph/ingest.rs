@@ -26,6 +26,8 @@ impl FriggMcpServer {
             .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
     }
 
+    /// Fingerprint the ordered file listing for corpus reuse and pagination. This covers
+    /// paths, sizes and modification times, not the source bytes needed to validate a match.
     pub(in crate::mcp::server) fn root_signature(file_digests: &[FileMetadataDigest]) -> String {
         let mut hasher = DeterministicSignatureHasher::new();
         for digest in file_digests {

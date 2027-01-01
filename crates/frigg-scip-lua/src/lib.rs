@@ -1,8 +1,14 @@
 //! SCIP name resolution for Lua without executing project code.
 //!
-//! Files can add fields to the same table, so the resolver evaluates assignments,
-//! expressions and LuaCATS annotations in rounds across the project. An expression
-//! with more than four distinct candidate values loses all concrete targets.
+//! Locals and labels bind within each file. A local `_ENV` redirects otherwise global
+//! names to table fields. Since several files can extend the same table, the resolver
+//! evaluates assignments, `require` exports and LuaCATS annotations in project-wide
+//! rounds. Test-only global assignments cannot define production references.
+//!
+//! Inference tracks up to eight return positions and four distinct values per expression.
+//! A fifth candidate discards the whole set. Fieldless scalars such as `nil` are omitted,
+//! so even a single inferred function need not be the target of a call. Exhausting a file's
+//! evaluation or linking budget discards its partial project links and leaves references open.
 
 mod annotations;
 mod eval;
@@ -25,8 +31,8 @@ use facts::Facts;
 use links::Links;
 use project::Project;
 
-/// Indexes Lua sources for [`frigg_scip::update`], using LuaRocks manifests and
-/// `.luarc.json` settings for module resolution.
+/// Indexes `.lua` sources for [`frigg_scip::update`]. LuaRocks `.rockspec` files and
+/// LuaLS `.luarc.json` settings guide module lookup without producing source documents.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Lua;
 
@@ -57,6 +63,7 @@ impl Language for Lua {
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {
+        // A unique project spelling can still be a standard library member, e.g. `insert`.
         !library::tables().any(|(_, names)| names.contains(&guess.name))
     }
 

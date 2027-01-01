@@ -1,7 +1,6 @@
-//! Ordered search-intent rules keyed on normalized query phrases.
-//!
-//! Each rule contributes goals, framework hints, or witness flags when its phrase predicates match
-//! the query context built by `intent/context.rs`.
+//! Infer search goals and artifact preferences from query phrases. Rule order matters:
+//! test-witness focus uses earlier goals to distinguish a request for tests from a
+//! contract query that also needs runtime helpers and their tests.
 
 use crate::domain::{ArtifactBias, PlannerStrictness, SearchGoal, SearchIntentRuleId};
 

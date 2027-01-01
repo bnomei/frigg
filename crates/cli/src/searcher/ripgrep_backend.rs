@@ -137,6 +137,9 @@ pub(crate) fn clear_ripgrep_availability_cache() {
     }
 }
 
+/// Count occurrences across all batches and keep a bounded prefix per file and
+/// globally. A failed batch discards the partial result so the caller can retry
+/// the entire search with the native scanner.
 pub(super) fn search_with_ripgrep_in_universe(
     executable: &RipgrepExecutable,
     query: &SearchTextQuery,
@@ -310,6 +313,7 @@ fn run_ripgrep_batch(
             .or_insert_with(FileMatchSummary::default);
         summary.count = summary.count.saturating_add(matched_line.spans.len());
         for (column, matched_bytes) in matched_line.spans {
+            // A hit outside the global prefix may still be needed after per-file capping.
             let retain_for_file = summary.retained.len() < limit;
             let is_non_improving = matches.is_full()
                 && matches.worst().is_some_and(|worst| {

@@ -10,6 +10,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 impl FriggMcpServer {
+    /// Pages rows after file collapsing or per-file caps. `total_matches` counts raw
+    /// occurrences when coverage is exact; check completeness before interpreting zero.
     pub(crate) async fn search_text_impl(
         &self,
         params: SearchTextParams,
@@ -522,6 +524,8 @@ impl FriggMcpServer {
             return Ok((query, pattern_type));
         }
 
+        // Case folding and word boundaries need regex syntax even for literal input.
+        // Escape only the user's literal, not the wrappers that implement those flags.
         let mut pattern = match pattern_type {
             SearchPatternType::Literal => regex::escape(&query),
             SearchPatternType::Regex => query,
@@ -591,6 +595,8 @@ impl FriggMcpServer {
             .any(|component| component.starts_with('.'))
     }
 
+    /// Anchors globs containing `/` at the repository root. A bare filename pattern
+    /// can match at any depth.
     pub(super) fn repository_glob_to_regex(glob: &str) -> String {
         let mut regex = String::new();
         if glob.contains('/') {

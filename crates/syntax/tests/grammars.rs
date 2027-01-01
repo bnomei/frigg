@@ -1,5 +1,5 @@
-//! Runtime compatibility and language-specific regressions for the workspace grammars.
 #![allow(clippy::unwrap_used)]
+//! Runtime compatibility and language-specific regressions for the workspace grammars.
 
 use std::sync::Arc;
 

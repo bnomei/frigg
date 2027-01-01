@@ -1,4 +1,6 @@
 //! MCP server, wire contracts, and tool profiles shared by stdio and streamable HTTP.
+//! The Rust API includes handlers for internal workflows. Only tools in the active
+//! profile's manifest are available through `tools/list` and `tools/call`.
 
 pub mod advanced;
 mod explorer;

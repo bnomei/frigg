@@ -129,7 +129,8 @@ impl<'a> HeuristicReferenceResolver<'a> {
         self
     }
 
-    /// Excludes the target's declaration line from lexical matches.
+    /// Skips the target's declaration line. A token inherits graph evidence from
+    /// the innermost symbol on its line; without a hint it has low confidence.
     pub fn ingest_source(&mut self, path: &Path, source: &str) {
         let rattle = path.extension().is_some_and(|extension| extension == "rt");
         if !is_identifier_token(&self.target_symbol.name)
@@ -244,7 +245,8 @@ impl<'a> HeuristicReferenceResolver<'a> {
         }
     }
 
-    /// Returns one reference per location, highest confidence first.
+    /// Returns the strongest reference per location, highest confidence first.
+    /// At equal confidence, graph evidence wins over a lexical match.
     pub fn finish(self) -> Vec<HeuristicReference> {
         let mut references = self.by_location.into_values().collect::<Vec<_>>();
         references.sort_by(heuristic_reference_order);

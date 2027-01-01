@@ -161,7 +161,9 @@ impl<'a> Modules<'a> {
         Some((near.or(far)?, is_near))
     }
 
-    /// `std/` forces a standard module; `pkg/` skips sibling and standard modules.
+    /// Bare imports prefer siblings, then the repository root and ancestor-configured
+    /// roots, then the standard library, then other configured roots.
+    /// `std/` forces a standard module; `pkg/` skips sibling and standard lookup.
     pub(crate) fn find(&self, from: &Importer<'_>, path: &str, budget: &Budget) -> Found {
         // Bundled modules cannot import repository code.
         if from.path.starts_with(PLACE) {

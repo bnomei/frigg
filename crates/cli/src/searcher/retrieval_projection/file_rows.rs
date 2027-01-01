@@ -103,7 +103,8 @@ pub(crate) fn read_file_rows(
     }
 }
 
-/// Builds the rows of a file. Without `source` they follow from the path alone.
+/// Without source text, skip line anchors but still include any supplied symbols
+/// and SCIP anchors. Only path and symbol evidence contribute surface terms.
 pub(super) fn build_file_rows(
     path: &str,
     source: Option<&str>,

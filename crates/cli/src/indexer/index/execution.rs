@@ -364,6 +364,7 @@ fn execute_manifest_snapshot_phase(
             true
         }
     };
+    // Rehashing can confirm the same snapshot id with a newer freshness bound.
     if let Some(time_ns) = new_files_checked_at_ns {
         storage_session.save_files_checked_at(plan.snapshot_plan.snapshot_id(), time_ns)?;
     }
@@ -420,8 +421,9 @@ fn execute_retrieval_projection_phase(
     Ok(true)
 }
 
-/// Returns whether a projection bundle was published after SCIP generation. Metadata
-/// changes or a newer snapshot prevent publication, even if parsing already stored facts.
+/// Refreshes stale or missing projections after SCIP generation. Publication requires
+/// the latest snapshot and matching file sizes and mtimes before and after the build.
+/// `false` means no publication, even if parsing already stored facts.
 pub(crate) fn refresh_projections_after_scip_change(
     repository_id: &str,
     workspace_root: &Path,

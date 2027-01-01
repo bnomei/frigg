@@ -53,8 +53,10 @@ pub enum Choice {
     Unclear,
 }
 
-/// Assumes a valid call: the sole remaining candidate wins even with incomplete types.
-/// Otherwise its worst possible rank must beat every rival's best rank.
+/// Ranks visible signatures assuming a valid call. With no built-in or unknown
+/// rival, a sole match wins even with incomplete types. Among several matches,
+/// the winner's worst rank must beat every other candidate's best rank.
+/// The caller still checks the winner's visibility across programs.
 pub fn choose(
     call: &Call,
     all: &[&Signature],

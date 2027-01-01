@@ -1,4 +1,5 @@
-//! Resolve names and visible members in the context of one file, preserving ambiguous results.
+//! Resolve PHP names and member dispatch from the calling file and lexical class.
+//! An inconclusive lookup must stay distinct from a proven absence when applying fallbacks.
 
 use std::rc::Rc;
 
@@ -371,6 +372,8 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         };
         if let Some(found) = &inherited.found {
             let is_allowed = self.is_allowed(found, from);
+            // For navigation an inaccessible declaration is still a target unless
+            // magic dispatch could redirect the access to a different member.
             match has_magic.filter(|_| is_allowed != Some(true)) {
                 _ if self.budget.is_spent() => return Lookup::Open,
                 None if is_allowed != Some(true) => return Lookup::Open,

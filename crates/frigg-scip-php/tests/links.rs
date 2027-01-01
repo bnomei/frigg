@@ -847,7 +847,7 @@ function g(Base $base) { $base->run(); }     //= Base# Base#run().
 ",
         ),
         (
-            // A private method in the caller's class takes precedence.
+            // The malformed trait could supply a private Above::c() ahead of Below::c().
             "above.php",
             r"class Above { use Part; function f(Below $below) { $below->c(); } } //= Part# Below# c?
 class Below extends Above { function c() {} }                       //= Above#

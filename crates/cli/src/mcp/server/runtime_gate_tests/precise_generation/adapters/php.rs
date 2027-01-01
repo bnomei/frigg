@@ -1,3 +1,6 @@
+//! Composer and Laravel tool selection, including the vendor-directory fallback that
+//! Frigg patches into a project-local `scip-php` installation.
+
 use super::*;
 
 #[test]

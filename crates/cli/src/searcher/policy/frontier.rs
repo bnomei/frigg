@@ -1,16 +1,16 @@
-//! Path witness frontier sizing from retrieval intent. Wider `top_k` pools feed selection and
-//! post-selection guardrails when surface-heavy queries need companion repair passes.
+//! Path-witness recall budgets separate ranking paths from materializing their anchors.
 
 use super::super::intent::HybridRankingIntent;
 
-/// Planned path-witness frontier width and how many hits to materialize for selection.
+/// Keep the best `top_k` paths across repositories and materialize at most `materialized_limit`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PathWitnessFrontierPlan {
     pub(crate) top_k: usize,
     pub(crate) materialized_limit: usize,
 }
 
-/// Size the path-witness frontier from retrieval intent and result limit.
+/// For queries that need companion witnesses, materialize the full widened frontier
+/// so post-selection guardrails can recover paths outside the requested result limit.
 pub(crate) fn plan_path_witness_frontier(
     intent: &HybridRankingIntent,
     limit: usize,

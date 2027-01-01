@@ -1,6 +1,8 @@
 //! Protobuf wire format primitives: varints, tags, and length-delimited values.
 //!
-//! The reader checks lengths against the enclosing message before borrowing field values.
+//! The index scanner checks field lengths against the entire payload without loading
+//! the bodies. Once inside a document, each nested message bounds its own fields:
+//! bytes in a sibling cannot satisfy a truncated value.
 
 use std::ops::Range;
 
@@ -147,7 +149,8 @@ impl<'a> Message<'a> {
         Ok((number, head))
     }
 
-    /// Reads one varint of at most ten bytes.
+    /// Reads one varint of at most ten bytes. Advance only on success so errors
+    /// point to the start of the malformed value.
     pub(super) fn varint(&mut self) -> Result<u64, WireError> {
         let mut value = 0u64;
         for (index, byte) in self.bytes.iter().copied().take(10).enumerate() {

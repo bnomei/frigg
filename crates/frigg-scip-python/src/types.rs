@@ -51,6 +51,7 @@ pub(crate) struct Sources(u32);
 impl Ty {
     /// Empty union, also the starting point for unresolved inference.
     pub(crate) const NEVER: Self = Self(0);
+    /// Unlike `NEVER`, this alternative survives joins and may carry project attributes.
     pub(crate) const UNKNOWN: Self = Self(1);
     pub(crate) const OUTSIDE: Self = Self(2);
     pub(crate) const NONE: Self = Self(3);
@@ -68,9 +69,11 @@ impl List {
 }
 
 impl Sources {
+    /// No targets contributed. Joining with a known definition preserves that definition.
     pub(crate) const EMPTY: Self = Self(0);
-    /// Unknown project definition.
+    /// A possible project definition is unknown, so even a known alternative is incomplete.
     pub(crate) const OPEN: Self = Self(1);
+    /// A path with no binding permits fallback to an outer scope or a base class.
     pub(crate) const ABSENT: Self = Self(2);
 }
 

@@ -32,6 +32,8 @@ impl FriggMcpServer {
         Ok((listing, version))
     }
 
+    /// Lists files in repository and path order. Both cursor forms check the filter scope,
+    /// but only `continuation` checks that the live listing is still current.
     pub(crate) async fn list_files_impl(
         &self,
         params: ListFilesParams,

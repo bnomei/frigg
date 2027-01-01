@@ -18,6 +18,7 @@ stored! {
 }
 
 impl Name {
+    /// Hash the spelling as given. Lowering applies NFKC to identifiers, not to file paths.
     pub(crate) fn of(text: &str) -> Self {
         Self {
             text: frigg_scip::Name::of(text),

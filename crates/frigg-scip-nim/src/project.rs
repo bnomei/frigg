@@ -243,6 +243,8 @@ struct File {
     friends: Vec<Name>,
 }
 
+/// Shared Nim index for per-file lookups. A file's module root determines
+/// which declarations it shares with other files through `include`.
 #[derive(Debug, Default)]
 pub struct Project {
     files: Vec<File>,
@@ -587,7 +589,8 @@ impl Project {
         project
     }
 
-    /// Merge alternate declarations conservatively.
+    /// Forward declarations and `when` alternatives with the same symbol must
+    /// give the same answer regardless of which declaration a lookup finds.
     fn join_alternatives(&mut self, number: usize, budget: &Budget) {
         let decls = &mut self.files[number].decls;
         let mut first = FxHashMap::default();
@@ -1084,9 +1087,8 @@ impl Project {
         }
     }
 
-    /// A bare annotation with only one possible external import establishes that
-    /// the module supplies this type. Use that evidence in grouped imports too,
-    /// but never infer ownership from the spelling of a module or a constructor.
+    /// A bare parameter type with one possible external import identifies its supplier.
+    /// Grouped imports can reuse that evidence, not module or constructor spellings.
     fn identify_external_parameters(&mut self, budget: &Budget) {
         let mut known = FxHashSet::default();
         let mut pending = Vec::new();

@@ -258,6 +258,8 @@ impl Project {
             let Source { path, facts } = source;
             let code = match facts {
                 Some(Facts::Code(mut code)) if file == LARAVEL => {
+                    // Even without stubs, a default facade alias can name a class
+                    // supplied by the project itself.
                     names_of_laravel = std::mem::take(&mut code.aliases);
                     uses_laravel.then_some(code)
                 }

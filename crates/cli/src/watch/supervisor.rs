@@ -53,7 +53,8 @@ pub enum RepositoryCacheInvalidation<'a> {
     Unknown,
 }
 
-/// Callback invoked with a repository id when watched files or their index change.
+/// Invalidates MCP caches by process-local repository id. The worker and supervisor
+/// can report the same refresh, so callbacks must tolerate repeated invalidations.
 pub type RepositoryCacheInvalidationCallback =
     Arc<dyn Fn(&str, RepositoryCacheInvalidation<'_>) + Send + Sync + 'static>;
 
@@ -61,9 +62,11 @@ fn startup_refresh_error_blocks_retry(error: &FriggError) -> bool {
     matches!(error, FriggError::InvalidInput(_))
 }
 
+/// Receives events synchronously on the emitting thread. Index workers can
+/// report progress concurrently with lease changes and supervisor events.
 pub type WatchEventReporter = Arc<dyn Fn(WatchEvent) + Send + Sync + 'static>;
 
-/// User-facing watch lifecycle and index-progress events emitted by the shared supervisor.
+/// User-facing watch lifecycle and index-progress events.
 #[derive(Debug, Clone)]
 pub enum WatchEvent {
     RuntimeStarted {
@@ -298,6 +301,7 @@ pub struct WatchLeaseStatus {
 }
 
 /// Shares one recursive watch per root across all sessions holding a lease.
+/// Dropping the runtime aborts the supervisor without waiting for blocking index workers.
 pub struct WatchRuntime {
     watcher: Mutex<RecommendedWatcher>,
     /// Avoid repeating an expensive recursive registration on every request after a limit error.
@@ -565,7 +569,8 @@ impl Drop for WatchRuntime {
     }
 }
 
-/// Returns `None` when watch mode is disabled for this transport.
+/// Starts the supervisor on the current Tokio runtime. Roots are registered
+/// on first lease. Returns `None` when watch mode is disabled for this transport.
 pub fn maybe_start_watch_runtime(
     config: &FriggConfig,
     transport: RuntimeTransportKind,
@@ -583,7 +588,8 @@ pub fn maybe_start_watch_runtime(
     )
 }
 
-/// Reports startup or disabled status even before any session acquires a lease.
+/// Like [`maybe_start_watch_runtime`], but reports startup or disabled status
+/// to the supplied callback before returning.
 pub fn maybe_start_watch_runtime_with_reporter(
     config: &FriggConfig,
     transport: RuntimeTransportKind,
@@ -1061,6 +1067,8 @@ async fn run_supervisor(
                         dispatch_epoch,
                     )
                 };
+                // Invalidate before clearing the active task. Otherwise a request can
+                // see an idle repository and reuse a response from before the refresh.
                 if should_invalidate_worker_cache
                     && let Some(callback) = repository_cache_invalidation_callback.as_ref()
                 {
@@ -1320,6 +1328,8 @@ fn handle_notify_dropped(
     }
 }
 
+/// Call after recording success so a queued rerun keeps the root dirty even
+/// though the just-finished manifest is complete.
 pub(crate) fn reconcile_validated_manifest_cache_after_manifest_fast_success(
     scheduler: &WatchSchedulerState,
     repository_id: &str,

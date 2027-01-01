@@ -510,8 +510,8 @@ impl Stack {
         );
     }
 
-    /// Frees the nodes that the only version does not use. Call this after a reduction that
-    /// [`Stack::run`] did not allow, with the node below the new one.
+    /// Restores a contiguous suffix after a branching reduction. Only a single
+    /// head without surviving merge links can discard the gap below its top node.
     pub(crate) fn compact(&mut self) {
         let [head] = &self.heads[..] else {
             return;
@@ -860,6 +860,7 @@ impl Stack {
         trees
     }
 
+    /// Saves nearby parse states as recovery targets before skipping any more tokens.
     pub(crate) fn record_summary(&mut self, arena: &Arena, version: usize, max_depth: u32) {
         let mut summary = self.spare_summaries.pop().unwrap_or_default();
         let mut compared = 0;

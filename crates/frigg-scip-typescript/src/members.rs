@@ -384,7 +384,8 @@ impl Checker<'_, '_> {
         }))
     }
 
-    /// Fallback for a member of an incompletely described external type.
+    /// A project augmentation can supply a member missing from the bundled library.
+    /// The member name alone does not identify the augmented type.
     fn outside_member(&self, name: Name) -> Lookup {
         match self.is_added_outside(name) {
             true => Lookup::Unknown,
@@ -491,8 +492,9 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Assume valid access excludes alternatives without the member. Remaining
-    /// alternatives must agree on its declarations.
+    /// Unlike a union, an unresolved choice cannot contribute several competing
+    /// targets. Assume valid access excludes alternatives without the member;
+    /// the rest must agree on its declarations.
     fn common(&mut self, parts: &[Ty], name: Name) -> Lookup {
         let mut members = Vec::<Rc<Member>>::new();
         let mut outside = 0;

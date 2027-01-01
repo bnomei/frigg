@@ -231,7 +231,8 @@ pub(crate) fn run_prune_storage_command(
     run_prune_storage_command_with_output(config, keep_manifest_snapshots, &CliOutput::normal())
 }
 
-/// Prunes retained manifest snapshots across configured workspace roots.
+/// Prune manifest history one root at a time. Unlike `init`, maintenance requires an existing
+/// database with the current schema and stops at the first failure without undoing earlier roots.
 pub(crate) fn run_prune_storage_command_with_output(
     config: &FriggConfig,
     keep_manifest_snapshots: usize,

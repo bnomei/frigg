@@ -1,4 +1,6 @@
 //! Emits JVM declarations, references and open names for one source file.
+//! A fresh parse supplies byte spans omitted from stored facts. After a partial
+//! traversal, a lexical pass leaves unvisited names open rather than losing them.
 
 use frigg_scip::{Definition, Key, Name, SymbolKind, Target, Writer};
 
@@ -280,7 +282,8 @@ impl File<'_, '_, '_, '_, '_> {
     fn head(&mut self) {
         let facts = &self.ast.facts;
         for index in 0..facts.classes.len() {
-            // `a.new B() { .. }` finds `B` in the class of `a`, and the code says that.
+            // In `a.new B() { .. }`, only expression lookup has the receiver needed
+            // to resolve `B`. Don't emit a competing fallback from the class header.
             let is_said = facts.language == Language::Java
                 && facts.classes[index].kind == ClassKind::Anonymous;
             let mut emit = |at: Span, link: Link| {

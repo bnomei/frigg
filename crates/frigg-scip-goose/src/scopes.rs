@@ -22,7 +22,8 @@ pub enum Kind {
     ExpandedType(u32),
     /// Implicit block parameter `it`.
     Implicit,
-    /// `it` could denote an enclosing variable rather than a block parameter.
+    /// Blocks fallback without identifying a target, e.g. when `it` might
+    /// refer to an enclosing variable rather than a block parameter.
     Unclear,
 }
 
@@ -44,6 +45,8 @@ impl Kind {
 
 #[derive(Debug, Clone)]
 pub struct Local {
+    /// File-local symbol number. `Implicit` and `Unclear` use zero as a
+    /// placeholder, not a reference to the first source declaration.
     pub number: u32,
     pub kind: Kind,
     pub ty: Type,

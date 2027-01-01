@@ -610,7 +610,9 @@ impl<'p> Eval<'p> {
         target
     }
 
-    /// Resolves a field across candidate owners and combines its possible values.
+    /// A field can have useful values even when its reference stays open. A definite
+    /// project link requires the matching owners to agree on one target after following
+    /// aliases, with no competing external or unknown source.
     pub(crate) fn field(&mut self, base: Vals, name: Name) -> (Meaning, Vals) {
         let mut target = None;
         let mut is_certain = true;

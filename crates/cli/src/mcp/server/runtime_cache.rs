@@ -43,6 +43,7 @@ impl FriggMcpCacheState {
             .fetch_add(1, Ordering::Relaxed);
         write(&self.heuristic_reference_cache).retain(|key, _| key.repository_id != *repository_id);
 
+        // Free large graphs outside the shared cache locks so other repositories can proceed.
         drop((corpus, precise_graph));
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         crate::heap_trim::trim();
@@ -295,6 +296,8 @@ impl FriggMcpServer {
             .map_err(|err| err.message.to_string())
     }
 
+    /// Task lists cover the whole runtime. Watch lease and queue counts describe only
+    /// the current workspace, if the session has one.
     pub(super) fn runtime_status_summary(&self) -> RuntimeStatusSummary {
         let (active_tasks, recent_tasks) = {
             let registry = self

@@ -271,6 +271,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Report availability separately from the last generation outcome. On a probe cache
+    /// miss, status can run a tool's version or help command, including a repository-local tool.
     pub(in crate::mcp::server) fn workspace_precise_generator_summaries(
         &self,
         workspace: &AttachedWorkspace,

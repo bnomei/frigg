@@ -7,6 +7,7 @@ use super::trace::{PolicyEffect, PolicyStage};
 pub(crate) type PredicateFn<Ctx> = fn(&Ctx) -> bool;
 pub(crate) type RuleFn<Ctx> = fn(&Ctx) -> Option<PolicyEffect>;
 
+/// A named, deterministic test. Tracing can evaluate it again on the same facts.
 #[derive(Clone, Copy)]
 pub(crate) struct PredicateLeaf<Ctx: 'static> {
     pub id: &'static str,
@@ -33,6 +34,8 @@ impl<Ctx: 'static> PredicateLeaf<Ctx> {
     }
 }
 
+/// Every `all` leaf must match and no `none` leaf may match. An empty `any` group
+/// imposes no constraint; otherwise at least one of its leaves must match.
 #[derive(Clone, Copy)]
 pub(crate) struct Predicate<Ctx: 'static> {
     pub all: &'static [PredicateLeaf<Ctx>],
@@ -64,6 +67,7 @@ impl<Ctx: 'static> Predicate<Ctx> {
     }
 }
 
+/// A matching predicate permits evaluation. Returning `None` leaves both score and trace unchanged.
 #[derive(Clone, Copy)]
 pub(crate) struct ScoreRule<Ctx: 'static> {
     pub id: &'static str,
@@ -131,6 +135,7 @@ impl<Ctx: 'static> QuestionRules<Ctx> {
             .flat_map(|rule_set| rule_set.rules)
             .filter(|rule| {
                 let when = &rule.when;
+                // A candidate-dependent alternative keeps an `any` gate open until scoring.
                 !when.all.iter().any(fails)
                     && (when.any.is_empty() || !when.any.iter().all(fails))
                     && !when.none.iter().any(holds)

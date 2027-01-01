@@ -1,4 +1,5 @@
-//! Kotlin tokenization and conservative name recovery for unparseable JVM sources.
+//! Tokenizes Kotlin and recovers possible JVM names from parse gaps and Protobuf schemas.
+//! Recovered names can keep a reference open without establishing a declaration or type.
 
 use frigg_scip::Name;
 use rustc_hash::FxHashMap;
@@ -607,6 +608,9 @@ fn read_proto<'s>(text: &'s str, mut on_map: impl FnMut(Name, &'s str)) -> Facts
 pub struct ProtoMaps(FxHashMap<PathId, Option<Box<str>>>);
 
 impl ProtoMaps {
+    /// Collect map fields from top-level messages with `java_package` and
+    /// `java_multiple_files = true`. Conflicting spellings in the same Java package
+    /// disqualify the property even when they come from different schemas.
     pub fn add_schema(&mut self, text: &str) {
         let mut maps = Vec::new();
         let facts = read_proto(text, |field, spelling| maps.push((field, spelling)));
@@ -624,7 +628,9 @@ impl ProtoMaps {
         }
     }
 
-    /// Match the selected Kotlin property, not a method, bare name, comment or string.
+    /// Recover the schema spelling for a qualified Kotlin property such as `msg.userIdsMap`.
+    /// Byte `offset` must fall inside `name`, not a call, comment or string literal.
+    /// The package must match, but the receiver's type is not checked.
     pub fn spelling_at(&self, source: &str, offset: usize, name: &str) -> Option<&str> {
         let field = name.strip_suffix("Map")?;
         let tokens = lex(source);
@@ -735,7 +741,7 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
     let mut names = Vec::new();
     let is_scala = path.ends_with(".scala");
     let has_accessors = !is_scala || text.contains("BeanProperty");
-    // Getters and setters are properties for Kotlin, and the other way around.
+    // A lost accessor can shadow a Kotlin property, and a lost property a Java method.
     let mut add = |word: &str| {
         names.push(Name::of(word));
         if !has_accessors {
@@ -756,7 +762,7 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
     } else if path.ends_with(".kt") {
         for lexeme in lex(text) {
             is_hidden |= lexeme.token == Token::Broken && lexeme.end as usize == text.len();
-            // `@JvmName("name")` has one in quotes.
+            // A string literal in `@JvmName` can supply the only spelling Java sees.
             if matches!(lexeme.token, Token::Word | Token::Quoted | Token::Text) {
                 let word = text.get(lexeme.start as usize..lexeme.end as usize);
                 add(word.unwrap_or("").trim_matches(['`', '"']));

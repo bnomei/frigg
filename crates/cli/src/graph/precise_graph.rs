@@ -25,6 +25,8 @@ impl SymbolGraph {
             .find(|precise| !precise.occurrences_in(path).is_empty())
     }
 
+    /// Totals SCIP records across repositories. Only symbols with metadata count,
+    /// even though occurrences and relationships can name other symbols.
     pub fn precise_counts(&self) -> PreciseGraphCounts {
         self.precise
             .values()
@@ -43,6 +45,8 @@ impl SymbolGraph {
         self.precise.clear();
     }
 
+    /// Looks up a SCIP identifier within one repository. A file-qualified local
+    /// can resolve without metadata, using its local id and the kind `unknown`.
     pub fn precise_symbol(&self, repository_id: &str, symbol: &str) -> Option<PreciseSymbolRecord> {
         let precise = self.part_with_symbol(repository_id, symbol)?;
         precise.symbol_record(repository_id, precise.symbols.find(symbol)?)

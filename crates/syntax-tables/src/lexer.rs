@@ -54,13 +54,13 @@ impl<'a> Lexer<'a> {
         self.lookahead
     }
 
-    /// The external token that the scanner found.
+    /// External token index to translate through the grammar's scanner symbol map.
     #[must_use]
     pub fn result_symbol(&self) -> Symbol {
         self.result_symbol
     }
 
-    /// Sets the external token that the scanner found.
+    /// Records the token's index in the grammar's `externals` list, not its parse-table symbol.
     #[inline]
     pub fn set_result_symbol(&mut self, symbol: Symbol) {
         self.result_symbol = symbol;
@@ -122,7 +122,8 @@ impl<'a> Lexer<'a> {
         self.reset(position);
     }
 
-    /// The source from `start` up to the current character.
+    /// Borrows bytes from `start` up to but excluding the current character.
+    /// Panics if `start` is past the current byte offset.
     #[must_use]
     pub fn read_from(&self, start: usize) -> &'a [u8] {
         &self.source[start..self.position]
@@ -141,8 +142,8 @@ impl<'a> Lexer<'a> {
         self.position >= self.source.len()
     }
 
-    /// The number of characters between the start of the line and the current character. A byte
-    /// order mark does not count.
+    /// Scanner column in characters, unlike the byte columns in syntax trees.
+    /// A byte order mark at the start of the file does not count.
     pub fn get_column(&mut self) -> u32 {
         let (mut position, mut column) = self.column;
         let between = self.source.get(position..self.position);
@@ -164,7 +165,7 @@ impl<'a> Lexer<'a> {
         column
     }
 
-    /// The offset of the current character.
+    /// Byte offset of the lookahead, which can be past the marked token end.
     #[inline]
     #[must_use]
     pub fn position(&self) -> usize {
@@ -199,8 +200,8 @@ impl<'a> Lexer<'a> {
         self.position - position - self.unread
     }
 
-    /// The start and the end of the token. It ends at the current character if nothing marked it,
-    /// and it is empty if a scanner skipped characters after marking its end.
+    /// Returns the token's half-open byte span. An unmarked token ends at the
+    /// lookahead; skipping past a marked end yields an empty token at that end.
     #[inline]
     #[must_use]
     pub fn finish(&self) -> (usize, usize) {

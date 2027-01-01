@@ -1,4 +1,6 @@
 //! Lowers Tree-sitter Java syntax into the shared JVM AST.
+//! A bounded repair pass can change the parser input, but names and spans always
+//! come from the original source at the same byte offsets.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -2037,7 +2039,8 @@ fn node_name(node: Node<'_>) -> Node<'_> {
     node.child_by_field_name("name").unwrap_or(node)
 }
 
-/// The property that Kotlin sees in a getter or setter.
+/// Derive a candidate Kotlin property spelling from a Java accessor's name and arity.
+/// A setter alone does not establish a readable property.
 pub(crate) fn property_name(method: &str, values: usize) -> Option<String> {
     let rest = match (values, method.strip_prefix("is")) {
         (0, Some(rest)) if !rest.starts_with(|first: char| first.is_ascii_lowercase()) => {

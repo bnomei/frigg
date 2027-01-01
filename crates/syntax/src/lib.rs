@@ -1,5 +1,9 @@
-//! Frigg's syntax trees: a parser for Tree-sitter grammars, and Tree-sitter queries.
 #![deny(unsafe_code)]
+//! Frigg's Rust runtime for whole-file parsing and Tree-sitter queries.
+//!
+//! A grammar crate supplies the tables and any external scanner. Convert a
+//! grammar constant such as `LANGUAGE` into a [`Language`] for both [`Parser`] and [`Query`].
+//! A [`Tree`] owns its nodes but not the source bytes used by text predicates.
 
 mod arena;
 mod language;

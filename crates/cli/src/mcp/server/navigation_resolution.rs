@@ -276,8 +276,9 @@ impl FriggMcpServer {
         )
     }
 
-    /// Result matches require the issuing session or shared `server` scope and a fresh anchor.
-    /// Stable symbols require the original corpus snapshot and resolve by id, never by name.
+    /// Result matches require a fresh anchor and the current session's exact scope,
+    /// even for `server` targets. Stable symbols require the original corpus snapshot
+    /// and resolve by ID, never by name.
     pub(in crate::mcp::server) fn resolve_target_ref(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -790,6 +791,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Require a column to select an outline by coordinates. Containment excludes
+    /// the end column, even when an editor cursor there could still match a name.
     pub(super) fn unique_coordinate_symbol_index(
         corpus: &RepositorySymbolCorpus,
         path: &str,
@@ -1302,6 +1305,8 @@ impl FriggMcpServer {
                     .then_with(|| left_symbol.stable_id.cmp(&right_symbol.stable_id))
             },
         );
+        // Context and path class order the choices for display, but cannot break
+        // a tie in language, name rank and file affinity for an explicit query.
         let selected_rank_candidate_count = ranked
             .iter()
             .take_while(|candidate| candidate.0 == ranked[0].0)
@@ -1453,6 +1458,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Check an existing path against the repository root after resolving symlinks.
+    /// Pass the joined path, not a repository-relative display name.
     pub(in crate::mcp::server) fn navigation_path_within_root(
         root: &Path,
         candidate: &Path,
@@ -2077,6 +2084,8 @@ impl FriggMcpServer {
         .then_some(path)
     }
 
+    /// Require a repository hint when the same path exists in multiple repositories.
+    /// A language resolver's scoped selection takes precedence over the token spelling.
     pub(in crate::mcp::server) fn navigation_symbol_query_token_from_location(
         corpora: &[Arc<RepositorySymbolCorpus>],
         repository_id_hint: Option<&str>,
@@ -2660,6 +2669,8 @@ impl FriggMcpServer {
         (start < end).then(|| source[start..end].to_owned())
     }
 
+    /// Resolve against the supplied corpora without loading SCIP. An explicit name
+    /// takes precedence over coordinates and requires disambiguation on a tie.
     pub(in crate::mcp::server) fn resolve_navigation_target(
         corpora: &[Arc<RepositorySymbolCorpus>],
         symbol: Option<&str>,

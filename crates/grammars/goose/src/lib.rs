@@ -1,7 +1,7 @@
-//! The Tree-sitter grammar for Goose, in Rust.
-//!
-//! `frigg-grammar-convert` writes `tables.bin` from the C parser named in `UPSTREAM`.
 #![forbid(unsafe_code)]
+//! Goose grammar tables and Rust scanner for nested comments and `return from`.
+//! `frigg-grammar-convert` extracts `tables.bin` from the Tree-sitter C parser
+//! named in `UPSTREAM`.
 
 mod scanner;
 
@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use frigg_syntax_tables::{LanguageFn, LanguageTables, Table};
 
+/// Loads the Goose tables with external comment scanning disabled inside strings.
 pub const LANGUAGE: LanguageFn = LanguageFn::from_fn(|| &TABLES);
 
 static TABLES: LazyLock<LanguageTables> = LazyLock::new(|| {

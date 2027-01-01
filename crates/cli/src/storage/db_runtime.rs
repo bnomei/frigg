@@ -181,7 +181,8 @@ thread_local! {
     static IDLE_CONNECTIONS: RefCell<Option<Vec<OpenDatabase>>> = const { RefCell::new(None) };
 }
 
-/// Scopes reuse to one request, restoring the enclosing pool even on unwind.
+/// Reuses idle connections on the calling thread without pinning a SQLite read snapshot.
+/// A nested request gets its own pool and restores the enclosing pool even on unwind.
 pub(crate) fn with_open_connections<T>(request: impl FnOnce() -> T) -> T {
     struct Restore(Option<Vec<OpenDatabase>>);
     impl Drop for Restore {
@@ -302,6 +303,8 @@ pub(super) fn open_connection(path: &Path) -> FriggResult<Connection> {
         .map_err(|err| {
             FriggError::Internal(format!("failed to configure sqlite busy timeout: {err}"))
         })?;
+    // In WAL mode, NORMAL skips a sync per commit. A power loss can roll back
+    // recent index updates, which can be rebuilt from the workspace.
     conn.execute_batch(
         r#"
         PRAGMA foreign_keys = ON;

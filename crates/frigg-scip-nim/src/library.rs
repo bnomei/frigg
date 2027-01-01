@@ -1,4 +1,5 @@
-//! Bundled Nim standard library declarations from `library.nim`.
+//! Loads the `#module` sections of `library.nim` as virtual standard library sources.
+//! `examples/library.rs` generates the bundle from Nim's `lib/` tree.
 
 use std::sync::OnceLock;
 

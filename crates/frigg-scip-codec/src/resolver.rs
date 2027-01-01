@@ -36,10 +36,12 @@ pub trait Resolver: Sync {
     fn peak_memory(&self, _sizes: &mut dyn Iterator<Item = u64>) -> u64 {
         0
     }
-    /// Supply `files` in path order. Pass the returned state as `earlier` on the next run
-    /// only with the matching index and resolver version. `take` receives documents in
-    /// path order unless [`Summary::is_unchanged`] is true: then retain the previous
-    /// index without any `take` calls.
+    /// Supply `files` in path order. Pair `earlier` with the matching index and
+    /// resolver version so `take` can copy prior document fields on `None`.
+    ///
+    /// `take` receives documents in path order. If [`Summary::is_unchanged`] is true,
+    /// there are no callbacks: retain the previous index but use the returned state
+    /// for the next run, since file signatures can change without changing content.
     fn update(
         &self,
         threads: usize,
@@ -128,6 +130,8 @@ fn encode(language: &str, document: &Document) -> Vec<u8> {
         implements.chain(of_type).collect::<Vec<_>>()
     });
     let relationships = relationships.collect::<Vec<_>>();
+    // The document's string table also contains reference targets. Only declarations
+    // belong in SCIP's SymbolInformation records.
     let symbols = document.declarations.iter().zip(&relationships);
     let symbols = symbols.map(|(declaration, relationships)| ScipSymbol {
         symbol: symbol(declaration.symbol),

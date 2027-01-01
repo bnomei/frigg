@@ -108,8 +108,9 @@ fn assert_same(next: &Run, fresh: &Run, what: &str) {
 
 /// Checks incremental documents and state against fresh runs and requires some reuse.
 ///
-/// Each path has ordered parts, each omitted or selected from a nonempty list of
-/// variants. `EDITS_PROJECTS` overrides the number of generated projects.
+/// Supply at least one part. Each path has ordered parts, each omitted or selected
+/// from a nonempty list of variants. Omitting all parts removes the file; an empty
+/// string keeps it present. `EDITS_PROJECTS` overrides the number of generated projects.
 pub fn edits<L: Language>(language: &L, files: &[(&str, &[&[&str]])], projects: u64) {
     let from_outside = std::env::var("EDITS_PROJECTS").ok();
     let from_outside = from_outside.and_then(|count| count.parse().ok());
@@ -296,7 +297,8 @@ fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str)
     wrong
 }
 
-/// Checks incremental equivalence after `count` random source mutations.
+/// Compares incremental and fresh runs on `count` independently damaged copies of
+/// a nonempty project. Each seed mutates one file, starting from the intact text.
 pub fn broken_code<L: Language>(language: &L, texts: &Texts, count: u64) {
     let empty = run(language, &Texts::new(), None);
     let intact = run(language, texts, Some(&empty));
@@ -437,7 +439,8 @@ fn count(texts: &Texts, name: &str) -> usize {
 ///
 /// `nested(depth)` must preserve name meanings. Make each level depend on the inner
 /// result, as in `((x.y).y).y`, to expose errors near the [`crate::Budget::deeper`] limit.
-/// Distinguish competing declarations by their text from the name to the line end.
+/// At depth three, include at least one non-open reference. Give competing declarations
+/// distinct text within the first 40 characters from the name on the same line.
 pub fn nesting<L: Language>(language: &L, nested: impl Fn(usize) -> Texts) {
     let empty = run(language, &Texts::new(), None);
     let names_at = |depth: usize| {

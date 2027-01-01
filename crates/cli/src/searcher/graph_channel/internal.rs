@@ -1,5 +1,5 @@
-//! Expands lexical seeds through projected path relations. When projections are unavailable,
-//! a live graph supplies PHP and Blade symbol relations.
+//! Expand lexical seeds through projected path relations or a live PHP and Blade symbol graph.
+//! Each repository has its own hit budget, separate from the final document limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -331,6 +331,9 @@ fn expand_artifact_graph_emittable_paths(
     expanded
 }
 
+/// Return `None` to try the live graph when projections are unavailable or no
+/// neighbor can be emitted. A projection with no matching anchors is authoritative:
+/// `Some` with no hits skips the live build.
 fn search_projected_graph_channel_hits(
     searcher: &TextSearcher,
     repository: &super::RepositoryCandidateUniverse,

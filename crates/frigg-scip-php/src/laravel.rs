@@ -368,7 +368,8 @@ impl<'v> ProjectView<'v, '_> {
         model.map_or(Ty::Unknown, |(_, model)| model)
     }
 
-    /// Apply Laravel's model and factory naming conventions in either direction.
+    /// Pair models and factories by convention only when no custom name resolver
+    /// is registered. A resolver with an unknown result still overrides the default.
     fn counterpart(&self, instance: &Instance<'v>) -> Choice<Name> {
         if !matches!(self.setup(SetupKind::FactoryNames, ""), Choice::Nothing) {
             return Choice::Unclear;
@@ -398,6 +399,8 @@ impl<'v> ProjectView<'v, '_> {
 }
 
 impl<'v> Infer<'v, '_> {
+    /// Laravel magic dispatch requires a resolvable Eloquent base model, whether
+    /// supplied by the project or by the bundled stubs.
     pub(crate) fn has_laravel(&self) -> bool {
         *self
             .has_laravel

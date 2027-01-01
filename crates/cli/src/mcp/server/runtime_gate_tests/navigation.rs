@@ -1,6 +1,7 @@
 #![allow(clippy::panic)]
 
-//! Regression tests for navigation tool modes, result handles, and precise partial coverage.
+//! MCP navigation from cached symbol corpora and SCIP graphs through cursor selection
+//! to the result handles retained in compact responses.
 
 use super::*;
 use crate::domain::model::{ReferenceMatch, ReferenceMatchKind};

@@ -2,7 +2,8 @@
 //!
 //! Local package mappings take precedence. Other candidates come from LuaRocks manifests,
 //! LuaLS settings, `package.path` assignments and ancestor directories. A unique multi-part
-//! path suffix can identify a module when normal lookup fails.
+//! path suffix can identify a module when normal lookup fails. LuaLS `runtime.pathStrict`
+//! disables both ancestor searches and suffix fallback below the settings directory.
 
 use rustc_hash::FxHashMap;
 

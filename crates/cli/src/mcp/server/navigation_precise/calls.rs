@@ -1,5 +1,7 @@
-//! Classify SCIP occurrences as calls and assign each edge to its enclosing declaration.
-//! Incoming, outgoing and unresolved call counts share the same source checks.
+//! Classify SCIP occurrences using the same source checks for incoming, outgoing
+//! and unresolved calls.
+//! Incoming and outgoing rows keep the occurrence range in `call_*` fields so
+//! repeated calls between the same two symbols remain distinct.
 
 mod roc;
 
@@ -7,7 +9,8 @@ use super::*;
 use crate::mcp::types::AnonymousCallbackLocation;
 use roc::{collect_legacy_roc_calls, roc_callee_range, roc_indirect_callee};
 
-/// Occurrences arrive in path order. Keep only the current file's call or pattern sites, not its AST.
+/// Process occurrences in path order within one repository. Only the most recently
+/// parsed file's call and pattern sites are cached, not its AST.
 #[derive(Default)]
 pub(in crate::mcp::server) struct CallSources {
     files: OccurrenceSources,
@@ -296,7 +299,7 @@ impl CallSources {
             && !looks_called
             && graph.is_file_of_own_index(&occurrence.repository_id, &occurrence.path);
         // A legacy application has no opening punctuation. The syntax tree also
-        // distinguishes a builder from `x <-1` and `(f)(x)` from `g(f)(x)`.
+        // distinguishes a record builder from `x <-1`.
         let roc_indirect = language == Some(SymbolLanguage::Roc)
             && source.text.len() <= crate::settings::DEFAULT_MAX_FILE_BYTES
             && source
@@ -746,7 +749,9 @@ fn typescript_callee(call: frigg_syntax::Node<'_>) -> Option<PreciseRange> {
 }
 
 impl FriggMcpServer {
-    /// The flag reports possible applications of this target omitted from the edges.
+    /// Anchor each incoming row at the caller, or at the call site for file-level calls.
+    /// The flag reports uncertain applications omitted from the rows, not guesses
+    /// returned with heuristic precision.
     pub(in crate::mcp::server) fn precise_incoming_matches_from_occurrences(
         graph: &SymbolGraph,
         target_corpus: &RepositorySymbolCorpus,
@@ -922,6 +927,8 @@ impl FriggMcpServer {
         Some(open_calls.count())
     }
 
+    /// Anchor outgoing rows at callee definitions. A call within the source span
+    /// belongs to the selected body only if no nested declaration owns it instead.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::mcp::server) fn precise_outgoing_matches_from_occurrences(
         graph: &SymbolGraph,

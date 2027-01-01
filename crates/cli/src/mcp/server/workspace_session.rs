@@ -97,8 +97,9 @@ impl FriggMcpServer {
         *state = watch_runtime;
     }
 
-    /// Resolves an id or path, using the session root for relative paths when available.
-    /// A pending guard protects path-based registrations from pruning during attach.
+    /// Resolve a visible id or a path relative to the session root when available.
+    /// Authorize the final root after Git discovery or direct resolution. Keep the path
+    /// registration guard until adoption or transfer it to the sessionless opening.
     pub(super) fn resolve_workspace_target(
         &self,
         path: Option<&str>,
@@ -276,6 +277,7 @@ impl FriggMcpServer {
         }
     }
 
+    /// Look up a runtime registration without checking session visibility or adoption.
     pub(super) fn workspace_by_repository_id(
         &self,
         repository_id: &str,
@@ -765,6 +767,8 @@ impl FriggMcpServer {
         }
     }
 
+    /// Ensure lexical readiness for attach. The timeout limits waiting, not the lifetime
+    /// of the index task. A successful attach need not have embeddings or a precise graph yet.
     pub(super) async fn ensure_workspace_index_for_attach(
         &self,
         workspace: &AttachedWorkspace,
@@ -1190,6 +1194,8 @@ impl FriggMcpServer {
             .unwrap_or(false)
     }
 
+    /// Pair each root with its public result id and its storage id in the same order.
+    /// Separate repositories can have the same storage id, for example after copying an index.
     pub(super) fn scoped_search_config(
         &self,
         scoped_workspaces: &[AttachedWorkspace],
@@ -1283,6 +1289,8 @@ impl FriggMcpServer {
         Self::canonical_roots(self.roots_for_repository(repository_id)?.into_iter())
     }
 
+    /// Resolve a regular file within the caller's canonical roots. The caller must restrict
+    /// the roots to the requested repository; `repository_id` only controls ambiguity errors.
     pub(super) fn resolve_file_path_in_roots(
         roots: &[(String, PathBuf)],
         path: &str,

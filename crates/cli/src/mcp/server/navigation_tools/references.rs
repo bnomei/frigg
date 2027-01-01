@@ -1,4 +1,6 @@
 //! `find_references` combines SCIP occurrences with cached, budgeted source scans.
+//! A heuristic row can carry a stable symbol ID for follow-ups without proving
+//! that the occurrence refers to that symbol.
 
 use super::*;
 use crate::languages::GooseReferences;
@@ -185,6 +187,8 @@ impl FriggMcpServer {
         candidate_paths.into_iter().collect()
     }
 
+    /// Scan candidate files in the target repository. Unreadable or out-of-root
+    /// paths count as diagnostics, but a budget error aborts the scan without caching it.
     fn load_heuristic_references(
         &self,
         target_corpus: &RepositorySymbolCorpus,
@@ -439,7 +443,8 @@ impl FriggMcpServer {
             .await
     }
 
-    /// Reuse the impact bundle's selected target when supplied.
+    /// Reuse the impact bundle's selection when supplied. Include definition rows
+    /// by default and bind continuation offsets to the request, repositories and snapshots.
     pub(in crate::mcp::server) async fn find_references_for_resolved_target_impl(
         &self,
         params: FindReferencesParams,
@@ -1037,8 +1042,8 @@ impl FriggMcpServer {
                     .unwrap_or_default();
                 precise_reference_count = precise_references.len();
 
-                // Built-in indexes track unresolved occurrences explicitly. With none left,
-                // even an empty reference list is conclusive.
+                // A known count, even zero, lets the built-in resolver limit guesses to
+                // unresolved occurrences instead of scanning for every same-named token.
                 let open_places = precise_target.as_ref().and_then(|target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, target)
                 });

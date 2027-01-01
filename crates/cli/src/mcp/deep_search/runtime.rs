@@ -1,4 +1,6 @@
 //! Playbook execution, trace normalization, replay comparison, and citation extraction.
+//! Replay calls the core handlers again in the current session. Citation extraction uses
+//! only the recorded trace, without checking the current files.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -65,8 +67,9 @@ impl DeepSearchHarness {
         })
     }
 
-    /// Validates all tool names before running steps in order. Invalid parameters abort the run;
-    /// other tool failures become trace entries.
+    /// Checks every tool name up front, then decodes arguments as each step runs.
+    /// An `invalid_params` error aborts the run without undoing earlier workspace changes.
+    /// Other tool failures become trace entries and execution continues.
     pub async fn run_playbook(
         &self,
         playbook: &DeepSearchPlaybook,
@@ -105,7 +108,7 @@ impl DeepSearchHarness {
         })
     }
 
-    /// Re-runs a playbook and reports structural/response drift versus an expected trace.
+    /// Re-runs the playbook and reports the first trace mismatch as a result, not an error.
     pub async fn replay_and_diff(
         &self,
         playbook: &DeepSearchPlaybook,
@@ -224,6 +227,8 @@ impl DeepSearchHarness {
                 let params = decode_params::<ReadFileParams>(&step.step.params);
                 match params {
                     Ok(mut params) => {
+                        // Keep the caller's params in the trace, but extract evidence from
+                        // structured content rather than parsing a text or citation rendering.
                         params.presentation_mode = Some(ReadPresentationMode::Json);
                         match self.server.read_file(Parameters(params)).await {
                             Ok(response) => {

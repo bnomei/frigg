@@ -623,7 +623,8 @@ impl<'p, 't> Reader<'_, 'p, 't> {
         }
     }
 
-    /// `value.name(a)`
+    /// In `value.name(a)`, infer the receiver before deciding whether `name`
+    /// is a method or a function stored in a record field.
     fn method_call(&mut self, caller: Node<'t>, mut parameters: Vec<Ty>, ty: &Ty) {
         let (Some(target), Some(name)) = (caller.field("target"), caller.parts().last()) else {
             return;

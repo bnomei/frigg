@@ -100,6 +100,7 @@ fn default_tracing_filter(cli: &Cli, transport: RuntimeTransportKind) -> &'stati
         && matches!(cli.command, None | Some(Command::Serve))
         && transport != RuntimeTransportKind::Stdio
     {
+        // Verbose HTTP serving shows CLI progress without duplicating it in raw info logs.
         "warn"
     } else if cli.verbose {
         "info"
@@ -108,6 +109,7 @@ fn default_tracing_filter(cli: &Cli, transport: RuntimeTransportKind) -> &'stati
     }
 }
 
+// `RUST_LOG` can override utility and HTTP filters, but not quiet mode or MCP over stdio.
 fn tracing_env_override_allowed(cli: &Cli, transport: RuntimeTransportKind) -> bool {
     !(cli.quiet || cli.command.is_none() && transport == RuntimeTransportKind::Stdio)
 }

@@ -1,3 +1,6 @@
+//! Goose navigation distinguishes resolved overloads from possible dispatch targets
+//! when generic code leaves the receiver type open.
+
 use super::*;
 
 #[test]

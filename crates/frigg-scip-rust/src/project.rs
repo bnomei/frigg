@@ -34,7 +34,8 @@ pub(crate) struct ModuleId(pub u32);
 pub(crate) type CrateId = u32;
 pub(crate) type FileId = u32;
 
-/// Bundled `std` has no repository file. Its `core` and `alloc` modules also serve as crate roots.
+/// Bundled `std` has no repository file. Its `core_crate` and `alloc_crate`
+/// modules supply the roots of `core` and `alloc`, distinct from `std::alloc`.
 pub(crate) const STD: CrateId = 0;
 pub(crate) const CORE: CrateId = 1;
 const ALLOC: CrateId = 2;

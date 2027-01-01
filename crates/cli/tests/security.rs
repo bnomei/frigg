@@ -148,6 +148,7 @@ fn parse_cfg_attr_feature(block: &str) -> Option<String> {
     Some(feature.to_owned())
 }
 
+// The source scan recognizes a separate `#[cfg]` only on the line before the tool attribute.
 fn parse_tool_annotation_blocks(source: &str) -> Vec<(Option<String>, String)> {
     let mut blocks = Vec::new();
     let mut current = String::new();

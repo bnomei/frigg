@@ -1,3 +1,6 @@
+//! Shared navigation rules for built-in resolvers when a cursor or search hit has
+//! multiple plausible declarations or no resolved symbol.
+
 use super::*;
 
 #[test]

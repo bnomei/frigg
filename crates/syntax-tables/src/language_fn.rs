@@ -8,12 +8,13 @@ use crate::LanguageTables;
 pub struct LanguageFn(fn() -> &'static LanguageTables);
 
 impl LanguageFn {
-    /// Defines a grammar constant without initializing its tables.
+    /// Defines a grammar constant without initializing its tables. Return the
+    /// same tables on every call: the runtime uses their address as grammar identity.
     pub const fn from_fn(f: fn() -> &'static LanguageTables) -> Self {
         Self(f)
     }
 
-    /// Returns the grammar's process-wide tables.
+    /// Calls the grammar's provider, which owns any lazy initialization and caching.
     #[must_use]
     pub fn tables(self) -> &'static LanguageTables {
         (self.0)()

@@ -427,7 +427,8 @@ impl<'a> OwnIndex<'a> {
         fs::File::create_new(path)
     }
 
-    /// Writers hold a process-scoped lock where the filesystem supports locking.
+    /// Open the per-resolver lock file shared by CLI and server writers. Callers hold
+    /// the file lock during updates where the filesystem supports locking.
     fn open_lock(&self) -> io::Result<fs::File> {
         let path = self.unfinished("lock");
         if fs::symlink_metadata(&path).is_ok_and(|found| !found.is_file()) {
@@ -1160,6 +1161,8 @@ impl FriggMcpServer {
         threads: usize,
     ) -> WorkspacePreciseGenerationSummary {
         let builds = self.symbol_corpus_builds(repository_id);
+        // Graph loading can check freshness while holding `precise_graph_load`. Release
+        // `own_indexes` before eviction takes that load lock to avoid the reverse order.
         let set_being_written = |is_being_written| {
             let mut checks = lock(&builds.own_indexes);
             checks

@@ -38,6 +38,8 @@ impl ManifestStore {
             .upsert_repository(repository_id, root_path, display_name)
     }
 
+    /// Inserts or replaces the file list under the supplied snapshot id. This does
+    /// not verify file contents or advance the hash check time.
     pub fn persist_snapshot_manifest(
         &self,
         repository_id: &str,

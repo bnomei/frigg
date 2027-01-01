@@ -1,5 +1,9 @@
 //! Type inference for declarations and expressions, including generic substitution,
 //! union reduction and contextual typing.
+//!
+//! Large unions skip pairwise subtype checks above `MAX_MERGED`. If flattening
+//! exceeds `MAX_PARTS`, return [`Ty::UNKNOWN`] rather than hide a possible
+//! declaration by keeping only part of the union.
 
 use rustc_hash::FxHashMap;
 

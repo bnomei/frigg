@@ -190,11 +190,10 @@ fn make_archive(
     Ok(())
 }
 
-/// Validates and installs a portable archive into the command's single workspace.
+/// Validate and rebase the archive before replacing the workspace's SQLite and SCIP data.
 ///
-/// No destination state is replaced until all archive metadata, payloads, and staged storage pass
-/// validation. Installation errors trigger restoration of the previous database and SCIP directory;
-/// rollback failures are preserved in the returned error.
+/// An archive without SCIP also clears the previous SCIP directory. If the database backup
+/// fails, restore the previous SCIP state and report any rollback failure alongside the error.
 pub(crate) fn run_cache_load_command(
     config: &FriggConfig,
     archive_path: &Path,
@@ -361,6 +360,7 @@ fn validate_manifest(manifest: &CacheManifest) -> io::Result<()> {
             "cache is incompatible with this Frigg build",
         ));
     }
+    // The source commit records provenance, not a requirement that the destination HEAD match.
     if !matches!(manifest.source_commit.len(), 40 | 64)
         || !manifest
             .source_commit

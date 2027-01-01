@@ -191,6 +191,8 @@ impl Default for SearchIntent {
 
 #[allow(dead_code)]
 impl SearchIntent {
+    /// Start with a runtime goal and accumulate every matching rule in declaration
+    /// order. Inferred language hints influence ranking, not candidate filtering.
     pub(crate) fn from_query(query_text: &str) -> Self {
         let context = QueryContext::new(query_text);
         let mut builder = SearchIntentBuilder::default();

@@ -148,7 +148,8 @@ impl<'q, 't> Search<'q, 't> {
         }
     }
 
-    /// Finds more matches, in the order in which they end. Returns `false` at the end of the tree.
+    /// Recycles the previous batch's captures and returns completed matches.
+    /// Exhaustion and cancellation both return `false`.
     pub(super) fn next_matches(&mut self, matches: &mut Vec<State>) -> bool {
         for state in matches.drain(..) {
             self.captures.free(state.captures);
@@ -162,8 +163,8 @@ impl<'q, 't> Search<'q, 't> {
         self.captures.get(state.captures)
     }
 
-    /// Goes on until a match is complete. With `stop_early`, also stops when a match can no longer
-    /// fail.
+    /// Searches for a complete match. In capture order, `stop_early` also permits
+    /// a partial match whose remaining steps cannot fail.
     fn advance(&mut self, stop_early: bool) -> bool {
         let mut did_match = false;
         while !self.is_done && !did_match {

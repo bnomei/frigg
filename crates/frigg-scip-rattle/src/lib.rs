@@ -1,5 +1,6 @@
-//! Source-only Rattle navigation. The Rust-family resolver sees the Rattle tree,
-//! including contract boundaries, and only the program's own crate graph.
+//! Source-only Rattle navigation uses the Rust-family resolver without Rust's
+//! implicit crate dependencies. Contracts can read program parameters, but proof
+//! applications are not program calls. Uncertain parameter reads stay open.
 
 use std::borrow::Cow;
 
@@ -11,9 +12,10 @@ mod bazel;
 /// Resolver for `.rt` sources. Neither Bazel nor the proof checker runs.
 pub struct Rattle;
 
-/// Virtual manifest for an in-repository file link. Supply its indexed target's path as
-/// the text, so retargeting invalidates the project without emitting a second document.
-/// A NUL cannot occur in a real path.
+/// Returns the virtual manifest path for a repository-relative `.rt` symlink.
+/// Use the link's path as `path` and its indexed target's path as the manifest text.
+/// Retargeting then invalidates the project without emitting a second document.
+/// The NUL prefix cannot collide with a real path.
 pub fn source_link(path: &str) -> String {
     format!("\0{path}")
 }

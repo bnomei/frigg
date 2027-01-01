@@ -25,7 +25,7 @@ pub(crate) const HIDDEN: &[&str] = &[
     "StrUtf8Problem",
 ];
 
-/// Checks for a whole word, not necessarily a declaration.
+/// A whole-word match anywhere in the built-ins rules out guessing a project symbol.
 pub(crate) fn mentions(name: &str) -> bool {
     static WORDS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
         let ends = |c: char| !c.is_alphanumeric() && c != '_' && c != '!';

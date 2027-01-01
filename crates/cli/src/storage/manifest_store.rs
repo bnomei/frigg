@@ -47,7 +47,8 @@ impl Storage {
         load_manifest_for_snapshot_on_connection(&conn, snapshot_id)
     }
 
-    /// Returns `None` if the latest manifest is missing or damaged, without trying older snapshots.
+    /// Selects the newest manifest by creation time, breaking ties by SQLite rowid.
+    /// A missing or damaged manifest returns `None` without trying older snapshots.
     pub fn load_latest_manifest_for_repository(
         &self,
         repository_id: &str,
@@ -65,7 +66,8 @@ impl Storage {
         load_latest_manifest_snapshot_id_for_repository(&conn, repository_id)
     }
 
-    /// Cached metadata summary for context-efficiency accounting over the latest manifest.
+    /// Caches the context-efficiency summary by database path, repository and latest
+    /// snapshot ID. A cache hit skips the manifest blocks and their integrity checks.
     #[allow(dead_code)]
     pub(crate) fn load_latest_context_efficiency_manifest_summary_for_repository(
         &self,

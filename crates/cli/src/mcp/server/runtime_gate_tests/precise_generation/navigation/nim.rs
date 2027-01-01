@@ -1,3 +1,6 @@
+//! Nim declaration identity and call syntax, including the distinction between generic
+//! type arguments, result indexing, and overloaded bracket operators.
+
 use super::*;
 
 #[test]

@@ -1,8 +1,10 @@
 //! Resolve Git-tracked TypeScript sources with
 //! `links <root> [threads] [state] [links.tsv] [declarations.tsv]`.
 //!
-//! Reuses and replaces the state file. Pass `-` to skip a path. Output covers only files
-//! resolved this run. Links give path, range, `D` (definition) or `R` (reference), and symbol.
+//! Reuses and replaces the state file. Change detection uses modification time and size,
+//! so pass `-` for state to force a fresh run if an edit preserves both.
+//! Pass `-` to skip either output. Output covers only files resolved this run.
+//! Links give path, range, `D` (definition) or `R` (reference), and symbol.
 //! Declarations give path, symbol, kind, name, implemented symbols separated by `|`, and type.
 
 use std::fmt::Write as _;

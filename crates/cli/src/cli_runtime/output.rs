@@ -1,5 +1,5 @@
-//! Machine output separates stdout results from stderr diagnostics. Interactive terminals
-//! render both as cards on stderr.
+//! Route CLI events by purpose, not severity: results go to stdout, diagnostics to stderr.
+//! When both streams are terminals and `TERM` is not `dumb`, render both as cards on stderr.
 
 use std::error::Error;
 use std::fmt::Display;

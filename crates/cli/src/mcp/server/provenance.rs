@@ -64,6 +64,7 @@ impl FriggMcpServer {
             )
     }
 
+    /// Preserves fallback detail even when no recognized reason code accompanies it.
     pub(super) fn provenance_normalized_workload_metadata(
         tool_name: &str,
         repository_ids: &[String],
@@ -91,6 +92,7 @@ impl FriggMcpServer {
         metadata
     }
 
+    /// Groups `precise_partial` with `precise` for workload attribution, not coverage.
     pub(super) fn provenance_precision_mode_from_label(
         precision_label: Option<&str>,
     ) -> WorkloadPrecisionMode {
@@ -104,6 +106,7 @@ impl FriggMcpServer {
         }
     }
 
+    /// Distinguishes an explicit `none` from a missing or unrecognized fallback label.
     pub(super) fn provenance_fallback_reason_from_label(
         fallback_label: Option<&str>,
     ) -> Option<WorkloadFallbackReason> {
@@ -119,6 +122,7 @@ impl FriggMcpServer {
         }
     }
 
+    /// Limits the retained prefix in Unicode scalar values, excluding the trailing `...`.
     pub(super) fn bounded_text(value: &str) -> String {
         if value.chars().count() <= Self::PROVENANCE_MAX_TEXT_CHARS {
             return value.to_owned();
@@ -141,6 +145,7 @@ impl FriggMcpServer {
             .to_owned()
     }
 
+    /// Summarizes status and error codes without copying response content or error messages.
     pub(super) fn provenance_outcome<T>(result: &Result<T, ErrorData>) -> Value {
         match result {
             Ok(_) => json!({

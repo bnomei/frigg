@@ -7,6 +7,8 @@ use super::kernels;
 
 pub(super) struct Avx512;
 
+// SAFETY: dispatch checks `avx512f`. The unaligned loads and stores require
+// exactly the 16 readable or writable floats promised by the SIMD caller.
 impl Simd for Avx512 {
     type Vector = __m512;
     const LANES: usize = 16;
@@ -55,6 +57,8 @@ impl Simd for Avx512 {
 
 pub(super) struct Avx2;
 
+// SAFETY: dispatch checks both `avx2` and `fma`. The unaligned loads and stores
+// use the eight readable or writable floats provided by the SIMD caller.
 impl Simd for Avx2 {
     type Vector = __m256;
     const LANES: usize = 8;

@@ -269,6 +269,9 @@ pub struct Tree {
 
 impl Tree {
     /// Direct child indices in source order, including anonymous tokens.
+    ///
+    /// # Panics
+    /// Panics if `node` is outside [`Tree::nodes`].
     pub fn children(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         let end = self.nodes[node].next;
         let mut child = node + 1;

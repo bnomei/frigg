@@ -437,7 +437,7 @@ impl<'a> Lower<'a> {
 
     /// The caller owns the enclosing scope.
     fn statements(&mut self, node: Node<'_>) {
-        // End offset of the last unrecognized syntax.
+        // A statement starting on the row where an error ends may be part of that error.
         let mut broken_row = usize::MAX;
         for statement in node.parts() {
             if statement.k() == Kind::Error {
@@ -812,7 +812,8 @@ impl<'a> Lower<'a> {
         values
     }
 
-    /// `local a, b = 1, 2`, or `global` instead of `local`.
+    /// Resolve all initializers before binding any `local` or `global` names.
+    /// In `local x = x`, the read sees the previous binding of `x`.
     fn variables(&mut self, node: Node<'_>) {
         let is_global = node.has_token("global");
         let inner = node.part(Kind::Assignment).unwrap_or(node);

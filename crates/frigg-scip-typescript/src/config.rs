@@ -1,6 +1,6 @@
 //! Resolves module specifiers from `tsconfig.json`, `package.json` and workspace metadata.
 //!
-//! Uses TypeScript handbook and Node.js resolution rules without searching installed packages.
+//! Applies TypeScript and Node.js resolution rules to the supplied repository paths only.
 //! Manifest paths to build outputs are mapped back to repository sources where possible.
 
 use std::cell::Cell;
@@ -318,7 +318,7 @@ struct Settings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Found {
     File(u32),
-    /// A package that is not in the repository.
+    /// No project file expected, as for an external package or a known asset format.
     Outside,
     /// Possible repository module with no definite target.
     Unknown,
@@ -863,6 +863,8 @@ impl<'p> Resolver<'p> {
                 }
                 let is_installed = |target: &String| target.contains("node_modules/");
                 if !targets.iter().any(is_installed) && pattern.before.len() > 1 {
+                    // A specific `paths` alias can point to an unindexed source.
+                    // A failed package lookup cannot rule out that local target.
                     return match self.resolve_package(from, Some(config), specifier) {
                         Found::Outside => Found::Unknown,
                         found => found,

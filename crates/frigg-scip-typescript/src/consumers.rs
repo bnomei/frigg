@@ -33,7 +33,8 @@ pub(crate) fn resolve(
     out: &mut Writer<'_, TypeScript>,
 ) {
     if path.ends_with(TEMPLATE) {
-        // Scan HTML only when a `templateUrl` matches its path or basename.
+        // A `templateUrl` can match the path or basename. If the project marks
+        // `templateUrl` as uncertain, every HTML file is a possible template.
         let name = path.rsplit('/').next().unwrap_or(path);
         let mut names = [Name::of(&format!("/{path}")), Name::of(name)].into_iter();
         if !names.any(|name| view.ask(Question::Template(name)).is_some()) {

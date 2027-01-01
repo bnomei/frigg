@@ -1,4 +1,5 @@
-//! Workspace subtree affinity favors path witnesses near selected runtime anchors.
+//! Runtime locality rewards workspace affinity with selected anchors or other witness
+//! paths. A matching language can also corroborate a specific path overlap.
 
 use super::super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::super::facts::SelectionFacts;

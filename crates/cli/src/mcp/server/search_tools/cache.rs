@@ -4,6 +4,8 @@ use super::*;
 use crate::mcp::server_cache::COMPILED_PATTERN_BYTES;
 
 impl FriggMcpServer {
+    /// Caches successful compilations by exact pattern. Invalid patterns cannot evict
+    /// a working regex from the shared cache.
     pub(crate) fn compile_cached_safe_regex(
         &self,
         raw: &str,

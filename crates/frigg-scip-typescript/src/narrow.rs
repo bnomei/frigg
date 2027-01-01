@@ -1,4 +1,6 @@
 //! Narrow names and member paths using conditions, assignments and type predicates.
+//! Walk backward from each use until a write or control-flow boundary invalidates
+//! earlier facts, then replay the remaining tests in execution order.
 
 use std::rc::Rc;
 
@@ -100,7 +102,6 @@ impl Checker<'_, '_> {
             return declared;
         };
         let bit = self.bit_of(&path, at);
-        // Collect facts backward from the use site before replaying them in flow order.
         let mut facts = Vec::new();
         let mut next = flow;
         let mut assigned = None;
@@ -109,6 +110,7 @@ impl Checker<'_, '_> {
                 break;
             }
             if number == MAX_FACTS {
+                // An earlier assignment could change the starting type for these tests.
                 self.cut();
                 break;
             }

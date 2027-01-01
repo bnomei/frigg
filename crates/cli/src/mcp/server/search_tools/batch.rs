@@ -33,6 +33,8 @@ type SearchBatchProbeFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = SearchBatchProbeOutput> + Send + 'a>>;
 
 impl FriggMcpServer {
+    /// Pages the merged evidence, not the individual probes. A continuation cannot
+    /// recover matches that a probe's own limit excluded.
     pub(crate) async fn search_batch_impl(
         &self,
         params: SearchBatchParams,
@@ -757,6 +759,7 @@ fn merge_batch_rows(
             );
             if let Some(&index) = dedupe_index.get(&key) {
                 let existing: &mut SearchBatchMatch = &mut merged[index];
+                // Each probe gets one vote per coordinate, at its first (best) rank.
                 for evidence in row.evidence.drain(..) {
                     if !existing
                         .evidence

@@ -15,6 +15,8 @@ use std::hash::{Hash, Hasher};
 const NAMES_PER_TASK: usize = 4096;
 
 impl FriggMcpServer {
+    /// Pages deduplicated symbols across the selected repositories. Incomplete corpora
+    /// or extraction diagnostics suppress the exact total and continuation, not the hits.
     pub(crate) async fn search_symbol_impl(
         &self,
         params: SearchSymbolParams,

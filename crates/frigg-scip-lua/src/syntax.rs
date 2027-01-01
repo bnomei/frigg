@@ -133,6 +133,7 @@ impl<'t> NodeExt<'t> for Node<'t> {
     }
 }
 
+/// Keeps recoverable syntax errors for lowering, but rejects an abandoned parse.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
     thread_local! {
         static PARSER: RefCell<Parser> = RefCell::new(Parser::new(LANGUAGE.into()));

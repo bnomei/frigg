@@ -1,7 +1,7 @@
+#![allow(unsafe_code)]
 //! Table-driven lexer for Tree-sitter grammars. States select rows; ASCII characters
 //! with identical transitions share a column. Non-ASCII input uses range tables.
 //! [`LexTable::new`] validates the indices used by unchecked reads.
-#![allow(unsafe_code)]
 
 use crate::lexer::{DECODE_ERROR, blank_length, decode};
 use crate::{DecodeError, StateId, Symbol, Table, fail};
@@ -42,8 +42,9 @@ pub struct LexTableParts {
     pub accept: Table<Symbol>,
     /// The set of [`WideRange`]s that each state uses.
     pub wide_sets: Table<u16>,
-    /// The first range of each set, and the number of ranges after them.
+    /// Start index of each range set, followed by the total range count.
     pub wide_offsets: Table<u32>,
+    /// Each set must be sorted and disjoint for binary search. Gaps stop the lexer.
     pub wide_ranges: Table<WideRange>,
 }
 
@@ -64,7 +65,7 @@ pub struct LexMatch {
 }
 
 impl LexTable {
-    /// Checks `parts` and creates the table. The check covers all that `run` relies on:
+    /// Validates the bounds needed for unchecked reads in [`LexTable::run`]:
     ///
     /// - every class is a column of a row, and every state has a whole row;
     /// - every transition is `STOP` or names a state, with `ACCEPT` only if that accepts a token;
@@ -114,19 +115,19 @@ impl LexTable {
         Ok(Self(parts))
     }
 
-    /// The number of states.
     #[must_use]
     pub fn state_count(&self) -> usize {
         self.0.accept.len()
     }
 
-    /// The tokens that the states accept.
+    /// Accepted symbols in state order. Multiple states can accept the same symbol.
     pub fn tokens(&self) -> impl Iterator<Item = Symbol> {
         self.0.accept.iter().filter(|&symbol| symbol != NO_TOKEN)
     }
 
-    /// Finds the longest token at `position`, from the lex state `state`. A state that the table
-    /// does not have finds nothing.
+    /// Finds the longest accepted token from a byte offset and lex state.
+    /// Unknown states return [`NO_TOKEN`] without advancing. For a match, resume
+    /// at [`LexMatch::end`], not the furthest lookahead position.
     #[inline]
     #[must_use]
     pub fn run(&self, source: &[u8], position: usize, state: StateId) -> LexMatch {

@@ -1,4 +1,6 @@
 //! Shared AST construction, scope tracking and error recovery for Java and Kotlin.
+//! Oversized declaration lists invalidate the file rather than dropping parameters
+//! or supertypes that could change overload selection in another file.
 
 use frigg_scip::{Budget, Name};
 
@@ -111,7 +113,7 @@ impl<'b> Builder<'b> {
         self.ast.is_cut |= count > MAX_TYPE_PARAMETERS;
     }
 
-    /// Charge retained memory against the work budget. Exhaustion is checked after parsing.
+    /// Charge retained memory without skipping the insertion: later IDs depend on it.
     pub(crate) fn hold<T>(&self) {
         let _ = self.budget.spend(size_of::<T>() / 2);
     }

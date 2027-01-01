@@ -124,7 +124,8 @@ pub(crate) fn desired_mcp_server(mcp_server_url: &str) -> Value {
     })
 }
 
-/// Classifies the Frigg MCP server entry in existing `.mcp.json` or Cursor MCP config contents.
+/// Match the Frigg entry in `.mcp.json` or Cursor MCP config against the exact server object.
+/// A different URL or extra fields block replacement without `--force`.
 pub(crate) fn classify_mcp_entry(
     contents: &str,
     mcp_server_url: &str,
@@ -152,8 +153,8 @@ pub(crate) fn classify_mcp_entry(
     }
 }
 
-/// Unlike installation, uninstall accepts any HTTP URL under the Frigg key because the
-/// configured bind address or port may have changed.
+/// Uninstall recognizes `type: http` and a string `url` under the Frigg key without comparing
+/// endpoints: the configured bind address or port may have changed since installation.
 pub(crate) fn classify_mcp_entry_for_uninstall(
     contents: &str,
 ) -> Result<McpEntryState, McpJsonError> {

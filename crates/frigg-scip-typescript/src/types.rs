@@ -184,7 +184,8 @@ impl<'b> Types<'b> {
         self.add_open(data, &[])
     }
 
-    /// Intern an open type. Free parameters may arrive unsorted or repeated.
+    /// Intern an open type. Free parameters may arrive unsorted or repeated,
+    /// but their set must depend only on `data`: cache hits reuse the first set.
     pub(crate) fn add_open(&mut self, data: Data, free: &[At]) -> Ty {
         let length = data.len();
         if !self.budget.spend(length / 8 + 1) {

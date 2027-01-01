@@ -1,4 +1,5 @@
-//! Goose built-ins and their result types (specification §12).
+//! Goose built-ins and their result types (specification §12). Unlike bundled
+//! library functions, compiler-supplied calls have no source signature to resolve.
 
 use crate::types::{ListKind, Type};
 

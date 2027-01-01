@@ -40,7 +40,8 @@ impl FriggMcpServer {
     }
 }
 
-/// Checks tool availability and arguments before normalizing action dependencies.
+/// Filters by tool availability and arguments before applying the eight-action limit.
+/// Normalization removes dependents whose prerequisites did not survive filtering.
 pub(super) fn validate_next_actions_for_router(
     router: &ToolRouter<FriggMcpServer>,
     actions: impl IntoIterator<Item = NextAction>,
@@ -217,6 +218,7 @@ fn valid_navigation_target(
     column: Option<usize>,
 ) -> bool {
     if target.is_some() {
+        // An issued identity must stand alone, even when a legacy hint names the same symbol.
         return symbol.is_none() && path.is_none() && line.is_none() && column.is_none();
     }
     match symbol {

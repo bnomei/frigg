@@ -7,6 +7,8 @@ use super::*;
 use crate::mcp::server::runtime_cache::serialized_value_estimated_bytes;
 
 impl FriggMcpServer {
+    /// Evict only this repository's entries. In-flight scans of any repository
+    /// can lose their cache write when the shared epoch changes.
     pub(super) fn invalidate_repository_navigation_caches(&self, repository_id: &str) {
         self.cache_state
             .heuristic_reference_cache_epoch
@@ -71,6 +73,8 @@ impl FriggMcpServer {
         );
     }
 
+    /// Pass the epoch sampled before scanning. Checking it under the write lock
+    /// keeps invalidation from evicting entries between the check and insertion.
     pub(super) fn cache_heuristic_references_observing_epoch(
         &self,
         cache_key: HeuristicReferenceCacheKey,

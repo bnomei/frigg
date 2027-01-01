@@ -1,4 +1,6 @@
-//! Lowers Rust parse trees into indexed declarations, paths and types for files and macro expansions.
+//! Lower Rust parse trees into indexed declarations, paths and types.
+//! In macro expansions, name spans map back to source tokens while `Item::place`
+//! stays in expansion coordinates so body resolution can find the node on reparse.
 
 use frigg_syntax::Node;
 use smallvec::SmallVec;

@@ -513,7 +513,8 @@ impl<'t> TypeParser<'t, '_> {
         }
     }
 
-    /// Skip over-depth types iteratively without resolving names inside them.
+    /// Scan types beyond the nesting limit iteratively, retaining possible class
+    /// names as open references rather than resolving a partial type.
     fn open_part(&mut self) {
         let mut brackets = Vec::new();
         // Track whether another top-level type can follow.

@@ -31,6 +31,8 @@ pub(crate) enum ImportedFrom {
     Program,
 }
 
+/// Collects single-line `import` statements as candidate paths. Repository
+/// resolution is deferred until all files are known.
 pub(crate) fn goose_imports(source: &str) -> Vec<GooseImport> {
     source
         .lines()

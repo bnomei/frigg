@@ -24,6 +24,8 @@ impl Mixer {
         self.0 = (mixed as u64) ^ (mixed >> 64) as u64;
     }
 
+    /// Mixes a length-prefixed field. Separate calls preserve field boundaries,
+    /// unlike hashing the concatenated bytes.
     pub fn bytes(&mut self, bytes: &[u8]) {
         self.number(bytes.len() as u64);
         let (words, rest) = bytes.as_chunks::<8>();
@@ -202,13 +204,15 @@ impl<'a> In<'a> {
     }
 }
 
-/// Deterministic encoding for change detection. Use [`written!`](crate::written) or
-/// [`stored!`](crate::stored): omitting a field can leave dependent documents stale.
+/// Deterministic encoding for change detection. Use [`crate::written!`] or
+/// [`crate::stored!`]: omitting a field can leave dependent documents stale.
 pub trait Written {
     fn write(&self, out: &mut Out);
 }
 
-/// Round-trippable state value. [`Self::read`] returns `None` on decoding failure.
+/// Round-trippable state value. [`Self::read`] consumes one value or returns `None`
+/// on decoding failure. Field order and enum variant order in [`crate::stored!`]
+/// determine the layout. Bump [`crate::Language::VERSION`] when changing either.
 pub trait Stored: Written + Sized {
     fn read(from: &mut In<'_>) -> Option<Self>;
 }
