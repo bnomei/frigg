@@ -5,6 +5,7 @@ mod encoder;
 mod kernels;
 mod onnx;
 mod team;
+mod tokenizer;
 
 use std::io;
 use std::path::Path;
@@ -13,6 +14,41 @@ use std::sync::Arc;
 use encoder::Encoder;
 use kernels::Kernels;
 use onnx::WeightFile;
+use tokenizer::LocalTokenizer;
+
+/// MiniLM with the WordPiece vocabulary and sequence limit from the same snapshot.
+pub struct TextModel {
+    tokenizer: LocalTokenizer,
+    model: Model,
+}
+
+impl TextModel {
+    /// Loads a verified MiniLM export and the two tokenizer JSON files beside it.
+    /// Callers own snapshot validation and downloads.
+    pub fn load(model_file: &Path) -> Result<Self, String> {
+        let failed = |path: &Path, error| format!("failed to read {}: {error}", path.display());
+        let read = |name| {
+            let path = model_file.with_file_name(name);
+            std::fs::read_to_string(&path).map_err(|error| failed(&path, error))
+        };
+        Ok(Self {
+            tokenizer: LocalTokenizer::from_json(
+                &read("tokenizer.json")?,
+                &read("tokenizer_config.json")?,
+            )?,
+            model: Model::load(model_file).map_err(|error| failed(model_file, error))?,
+        })
+    }
+
+    /// Tokenizes and embeds a batch in input order, truncating each sequence to the model limit.
+    pub fn embed_texts(&self, input: &[String]) -> Vec<Vec<f32>> {
+        let texts = input
+            .iter()
+            .map(|text| self.tokenizer.encode(text))
+            .collect::<Vec<_>>();
+        self.model.embed(&texts)
+    }
+}
 
 /// MiniLM weights packed for the host CPU.
 pub struct Model {

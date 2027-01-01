@@ -400,8 +400,6 @@ mod local;
 #[cfg(feature = "local-embeddings")]
 mod local_download;
 pub mod local_model;
-#[cfg(feature = "local-embeddings")]
-mod local_tokenizer;
 mod openai;
 pub mod provider_factory;
 pub use google::GoogleEmbeddingProvider;

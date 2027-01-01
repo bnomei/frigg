@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
-use crate::languages::{blade_query, tree_sitter_language_for_path};
+use crate::languages::tree_sitter_language_for_path;
 
 pub(super) enum SyntaxTree {
     TreeSitter(Tree),
@@ -27,7 +27,7 @@ pub(super) enum SyntaxNode<'t> {
 
 pub(super) enum SyntaxQuery {
     TreeSitter(Box<Query>),
-    Blade(blade_query::Query),
+    Blade(frigg_blade_syntax::Query),
 }
 
 /// Caches compiled queries by grammar across files, with a separate entry for Blade.
@@ -71,7 +71,7 @@ impl StructuralQuery {
             return Ok(Arc::clone(query));
         }
         let query = match grammar {
-            None => blade_query::Query::parse(&self.text)
+            None => frigg_blade_syntax::Query::parse(&self.text)
                 .map(SyntaxQuery::Blade)
                 .map_err(|error| invalid_query(language, error))?,
             Some(grammar) => Query::new(grammar, &self.text, Arc::clone(&self.stop))

@@ -23,7 +23,7 @@ base64.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 clap.workspace = true
-frigg-blade-syntax.workspace = true
+frigg-blade-syntax = { workspace = true, features = ["queries"] }
 frigg-embed = { workspace = true, optional = true }
 frigg-grammar-blood.workspace = true
 frigg-grammar-go.workspace = true
@@ -53,9 +53,8 @@ frigg-scip-roc.workspace = true
 frigg-scip-rust.workspace = true
 frigg-scip-typescript.workspace = true
 frigg-syntax.workspace = true
-icu_normalizer = { workspace = true, optional = true }
 ignore.workspace = true
-indicatif.workspace = true
+indicatif = { workspace = true, optional = true }
 memchr.workspace = true
 notify.workspace = true
 rayon.workspace = true
@@ -82,7 +81,7 @@ zip.workspace = true
 
 [features]
 default = ["local-embeddings"]
-local-embeddings = ["dep:frigg-embed", "dep:icu_normalizer"]
+local-embeddings = ["dep:frigg-embed", "dep:indicatif"]
 futura-bench = []
 playbook = []
 

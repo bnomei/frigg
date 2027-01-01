@@ -1,10 +1,6 @@
-//! Structural queries over a Blade [`Tree`](frigg_blade_syntax::Tree) using a subset of
-//! Tree-sitter syntax: nested patterns, sibling groups, alternations, quantifiers, anchors,
-//! captures, wildcards, and `#eq?`, `#match?`, `#any-of?` and their negations.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use frigg_blade_syntax::{ANONYMOUS_KINDS, NAMED_KINDS, Tree};
+use crate::{ANONYMOUS_KINDS, NAMED_KINDS, Tree};
 use regex::Regex;
 
 /// Per top-level pattern and template, charge shape attempts and captures collected
@@ -15,12 +11,14 @@ const MAX_STEPS: usize = 5_000_000;
 /// items and alternatives. Captures and predicates do not count.
 const MAX_PARTS: usize = 200;
 
-/// Captured nodes of one match, as (capture index, node index).
-pub(crate) type Captures = Vec<(usize, usize)>;
+/// Captured nodes of one match, as indices into [`Query::capture_names`] and [`Tree::nodes`].
+pub type Captures = Vec<(usize, usize)>;
 
-/// Reusable patterns and capture names shared across template matches.
+/// A reusable structural query over a Blade [`Tree`]. Supports a subset of
+/// Tree-sitter syntax: nested patterns, sibling groups, alternations, quantifiers, anchors,
+/// captures, wildcards, and `#eq?`, `#match?`, `#any-of?` and their negations.
 #[derive(Debug)]
-pub(crate) struct Query {
+pub struct Query {
     patterns: Vec<TopLevel>,
     captures: Vec<String>,
 }
@@ -113,7 +111,7 @@ enum Test {
 
 impl Query {
     /// Rejects empty, malformed or unsupported queries rather than treating them as no matches.
-    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         let mut parser = Parser {
             text,
             at: 0,
@@ -153,14 +151,15 @@ impl Query {
         })
     }
 
-    pub(crate) fn capture_names(&self) -> &[String] {
+    /// Capture names in order of first appearance, without the leading `@`.
+    pub fn capture_names(&self) -> &[String] {
         &self.captures
     }
 
     /// Matches `tree` against the exact `source` it was parsed from. Deduplicates capture
     /// lists per pattern and drops subsumed matches for greedy quantifiers. If any pattern
     /// exceeds its work budget, the whole query fails rather than returning partial results.
-    pub(crate) fn matches(&self, tree: &Tree, source: &str) -> Result<Vec<Captures>, String> {
+    pub fn matches(&self, tree: &Tree, source: &str) -> Result<Vec<Captures>, String> {
         let mut found = Vec::new();
         for pattern in &self.patterns {
             let mut run = Run {
@@ -839,12 +838,12 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{Query, parse};
 
     /// The captured texts of every match, such as `a=x b=y`.
     fn run(query: &str, source: &str) -> Vec<String> {
         let query = Query::parse(query).expect("query should parse");
-        let tree = frigg_blade_syntax::parse(source);
+        let tree = parse(source);
         query
             .matches(&tree, source)
             .expect("query should run")
@@ -938,7 +937,7 @@ mod tests {
     #[test]
     fn long_templates_neither_overflow_the_stack_nor_run_forever() {
         let source = "<b>x</b>".repeat(20_000);
-        let tree = frigg_blade_syntax::parse(&source);
+        let tree = parse(&source);
         let all = Query::parse("(document (element)+ @e)").expect("query should parse");
         let matches = all.matches(&tree, &source).expect("query should run");
         assert_eq!(matches.iter().map(Vec::len).collect::<Vec<_>>(), [20_000]);

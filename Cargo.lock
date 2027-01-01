@@ -743,7 +743,6 @@ dependencies = [
  "frigg-scip-rust",
  "frigg-scip-typescript",
  "frigg-syntax",
- "icu_normalizer",
  "ignore",
  "indicatif",
  "jsonschema",
@@ -776,12 +775,19 @@ dependencies = [
 [[package]]
 name = "frigg-blade-syntax"
 version = "0.11.0"
+dependencies = [
+ "regex",
+]
 
 [[package]]
 name = "frigg-embed"
 version = "0.11.0"
 dependencies = [
+ "blake3",
+ "icu_normalizer",
  "rayon",
+ "regex",
+ "serde_json",
 ]
 
 [[package]]

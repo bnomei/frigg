@@ -21,7 +21,7 @@ const RELEASE_MAX_P95_MS: f64 = 250.0;
 
 #[test]
 fn release_p95_ceiling_is_stricter_than_the_catastrophic_soft_budget() {
-    assert!(RELEASE_MAX_P95_MS < 2000.0);
+    const { assert!(RELEASE_MAX_P95_MS < 2000.0) };
 }
 
 #[derive(Debug, Clone)]
@@ -172,10 +172,12 @@ fn maybe_write_snapshot(
         std::fs::create_dir_all(parent).map_err(|e| format!("create SLO out parent: {e}"))?;
     }
     let date_utc = chrono_like_utc_now();
-    let status = if meets {
-        "PASS — warm Frigg `search_text` p95 within the 250ms release responsiveness ceiling on the same fixture/query/scope"
+    let status = if cfg!(debug_assertions) {
+        "Debug run. The release gate was not evaluated."
+    } else if meets {
+        "PASS: warm `search_text` p95 met the release limit."
     } else {
-        "FAIL — Frigg exceeded the 250ms release responsiveness ceiling; remediate before marking green"
+        "FAIL: warm `search_text` p95 exceeded the release limit."
     };
     let ratio = if rg.p95_ms > 0.0 {
         frigg.p95_ms / rg.p95_ms
@@ -191,7 +193,7 @@ Generated: `{date_utc}`
 
 | Surface | Target posture | Gate status |
 | --- | --- | --- |
-| Small-fixture exact `search_text` p95 | Responsive warm result (≤ 250ms); local `rg` ratio reported for trend analysis | **Measured / CI-gated** |
+| Small-fixture exact `search_text` p95 | Warm result in ≤ {RELEASE_MAX_P95_MS} ms | **Measured / CI-gated** |
 | Warm `search_symbol` p95 | Fast enough that known-name tasks never prefer shell | Posture only (not gated) |
 | `search_batch` (4 probes) | Concurrent probes; better agent UX than multi-turn greps | Posture only (not gated) |
 | Dirty hot-path index lag | Path-scoped live-disk when dirty | Posture only; lag p95 deferred |
@@ -204,7 +206,7 @@ Generated: `{date_utc}`
 - **Query:** `{query}` (literal)
 - **Frigg path:** shipped `FriggMcpServer::search_text` after `workspace` adopt + {warmup} warmups; N={n} timed samples; `path_regex='^src/'` only (no glob filter on timed path)
 - **rg path:** subprocess `rg -n --glob '*.rs' '{query}' <fixture>/src`; N={n} timed samples (includes process spawn — agent shell cost)
-- **Pass rule (release):** `frigg.p95_ms <= 250ms`; the same-run local `rg` ratio is emitted for observability, not used as a pass/fail race on shared CI
+- **Pass rule (release):** `frigg.p95_ms <= {RELEASE_MAX_P95_MS}`. The ratio to local `rg` is informational.
 - **Debug:** soft 2s budget only; ratios logged; strict gate skipped
 
 ## Measured rg baseline
@@ -255,8 +257,8 @@ Generated: `{date_utc}`
 FUTURA_SLO_OUT=crates/cli/assets/futura-slo-snapshot.md cargo futura-bench
 # Or: scripts/futura_slo_probe.sh crates/cli/assets/futura-slo-snapshot.md
 
-# Contract-only (debug; soft SLO, no competitive gate):
-# cargo test -p frigg --test futura_bench -- --nocapture
+# Debug run with the two-second limit only:
+# cargo test -p frigg --features futura-bench --test futura_bench -- --nocapture
 
 # Local routing stats — process-local only
 FRIGG_ROUTING_STATS=1 frigg serve
@@ -265,8 +267,8 @@ FRIGG_ROUTING_STATS=1 frigg serve
 
 ## Privacy
 
-Routing stats and this SLO snapshot are **local**. No cloud telemetry is required or emitted
-by Frigg core for / .
+Frigg keeps routing stats in memory. The snapshot includes the local fixture path.
+Review it before sharing.
 "#,
         date_utc = date_utc,
         fixture = workspace.display(),

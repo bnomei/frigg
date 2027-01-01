@@ -13,23 +13,22 @@ Ask “What would break if I renamed `parse_config`?” Frigg can find the decla
 
 ## Quickstart
 
-For the v1 code on `main`, install from source with Rust 1.92 or newer:
+Install from source with Rust 1.92 or newer:
 
 ```sh
 cargo install --locked --git https://github.com/bnomei/frigg.git frigg
 ```
 
-Prefer a prebuilt binary? The [installer and packages](docs/reference.md#1-install-frigg) follow [published releases](https://github.com/bnomei/frigg/releases), which can lag behind `main`.
+Prefer a prebuilt binary? The [installer and packages](docs/reference.md#1-install-frigg) follow [published releases](https://github.com/bnomei/frigg/releases), which can lag behind the source.
 
-From a trusted checkout, run:
+From the root of a trusted Git checkout, build the index and start the server:
 
 ```sh
-frigg init
 frigg index
 frigg serve --workspace-root "$PWD"
 ```
 
-Connect your MCP client to `http://127.0.0.1:37444/mcp`. Ask it to **use Frigg to find a function, show its callers and cite the source lines**. The server watches for edits. Repeat `--workspace-root` to share more repositories, or open one later with the `workspace` tool.
+Connect your MCP client to `http://127.0.0.1:37444/mcp`. Ask it to **use Frigg to find a function, show its callers and cite the source lines**. Keep the server running to watch for edits. Repeat `--workspace-root` to share more repositories.
 
 For client-specific setup, preview what `frigg adopt --client amp --dry-run` would change. Replace `amp` with `claude`, `codex`, `cursor` or `copilot` as needed. For a single client over stdio, launch `frigg --workspace-root /absolute/path/to/repo` without `serve`. Stdio leaves watching off by default.
 
@@ -51,14 +50,14 @@ These are rounded medians of ten runs on an eight-core Linux machine, starting w
 | Where does this exact error occur? | `search_text` for literals or regex, then `read_match` |
 | Where do we retry failed uploads? | `search_hybrid` for a concept, then `read_file` |
 | Which `send` does this line call? | `go_to_definition` at the source position |
-| Who uses this API? | `search_symbol`, then `find_references` or `impact_bundle` |
+| Who uses this API? | `search_symbol`, then pass the chosen `target_ref` as `target` to `find_references` or `impact_bundle` |
 | Which functions match this syntax pattern? | `inspect_syntax_tree` and `search_structural` |
 
-Frigg parses **Rust, Blood, Python, Go, TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Java, Kotlin, PHP, Blade, Lua, Roc, Nim, Goose and [Rattle](docs/reference.md#rattle)**. Text search also works on other file types. When Frigg cannot resolve a name, it distinguishes likely matches from precise links.
+Frigg parses **14 source languages**: Rust, Blood, Python, Go, TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Java, Kotlin, PHP, Blade, Lua, Roc, Nim, Goose and [Rattle](docs/reference.md#rattle). Text search also works on other file types.
 
 ### Moving to v1
 
-Earlier versions relied on separate indexers for precise navigation. Frigg now ships a parser written in Rust, language grammars and built-in SCIP indexers for all 14 languages. You can remove the separate indexing step. Existing [SCIP files and external indexers](docs/reference.md#precise-navigation-with-scip) remain optional, and a supplied index takes priority for its language.
+Earlier versions needed separate indexers for precise navigation. Frigg now ships its Rust parser, grammars and **12 built-in SCIP resolvers** for all 14 languages. Java and Kotlin share `kotlin`; PHP and Blade share `php`. You can skip the separate indexing step. [External indexers and supplied SCIP files](docs/reference.md#precise-navigation-with-scip) can still take precedence. Navigation distinguishes precise links from partial or inferred results.
 
 ## What stays local
 

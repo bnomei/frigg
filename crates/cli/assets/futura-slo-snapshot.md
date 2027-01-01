@@ -2,7 +2,9 @@
 
 Generated: `unix-1783552169`
 
-## Posture targets (product contract)
+This historical run used a ratio to `rg`. The [current release check](../../../docs/futura-operator.md#frigg-futura-bench) requires warm `search_text` p95 ≤ 250 ms and reports the ratio for comparison only.
+
+## Targets at the time of measurement
 
 | Surface | Target posture | Gate status |
 | --- | --- | --- |
@@ -19,7 +21,7 @@ Generated: `unix-1783552169`
 - **Query:** `greeting` (literal)
 - **Frigg path:** shipped `FriggMcpServer::search_text` after `workspace` adopt + 10 warmups; N=50 timed samples; `path_regex='^src/'` only (no glob filter on timed path)
 - **rg path:** subprocess `rg -n --glob '*.rs' 'greeting' <fixture>/src`; N=50 timed samples (includes process spawn — agent shell cost)
-- **Pass rule (release):** `frigg.p95_ms <= rg.p95_ms * 1.5` (competitive noise budget; exact ≤ and 1.25× flake on small fixtures)
+- **Pass rule for this run:** `frigg.p95_ms <= rg.p95_ms * 1.5`
 - **Debug:** soft 2s budget only; ratios logged; strict gate skipped
 
 ## Measured rg baseline
@@ -188,8 +190,8 @@ Generated: `unix-1783552169`
 FUTURA_SLO_OUT=crates/cli/assets/futura-slo-snapshot.md cargo futura-bench
 # Or: scripts/futura_slo_probe.sh crates/cli/assets/futura-slo-snapshot.md
 
-# Contract-only (debug; soft SLO, no competitive gate):
-# cargo test -p frigg --test futura_bench -- --nocapture
+# Debug run with the two-second limit only:
+# cargo test -p frigg --features futura-bench --test futura_bench -- --nocapture
 
 # Local routing stats — process-local only
 FRIGG_ROUTING_STATS=1 frigg serve
@@ -198,5 +200,5 @@ FRIGG_ROUTING_STATS=1 frigg serve
 
 ## Privacy
 
-Routing stats and this SLO snapshot are **local**. No cloud telemetry is required or emitted
-by Frigg core for / .
+Frigg keeps routing stats in memory. The snapshot includes the local fixture path.
+Review it before sharing.

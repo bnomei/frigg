@@ -1,41 +1,19 @@
 # Futura operator runbook
 
-Operator-facing product-contract home for running Frigg under the Futura
-evidence-layer rules. Diagnostic and policy guidance only — does not change
-runtime behavior.
+Use this runbook to check how agents choose tools, verify claims and recover
+from missing or stale results. See the [search skill](../skills/frigg-first-code-search/SKILL.md)
+for the agent instructions, the [reference](reference.md) for tool parameters and
+the [operator runbook](operator-runbook.md) for server, index and watch diagnostics.
 
-| Document | Role |
-| --- | --- |
-| [`docs/futura.md`](futura.md) | **Product contract** — tool shapes, `FUT-*` requirements, scenario flows, SLOs |
-| [`docs/futura-roadmap.md`](futura-roadmap.md) | **Operational board** — phases, checkboxes, commit series |
-| [`docs/futura-phase0-inventory.md`](futura-phase0-inventory.md) | Phase 0 freeze — live tools vs gaps |
-| This file | Operator runbook: path class, fallback, ignore truth, adopt, re-probe |
-| [`docs/operator-runbook.md`](operator-runbook.md) | Runtime lifecycle diagnostics (index, semantic, precise, watch) |
-| `skills/frigg-first-code-search/SKILL.md` | Agent policy home (scenario-first routing) |
-
-**Date:** 2026-07-08 · **Branch context:** `feat/futura`
-
----
-
-## Product boundary (one screen)
-
-Frigg owns source-backed **read-discovery** for attached repositories: adoption /
-runtime status, indexed file discovery, search (text / hybrid / symbol / batch
-when shipped), bounded reads, proof handles, navigation, outlines, freshness
-signals, recovery grammar, and agent-facing instructions.
-
-**Frigg does not own** mutation, tests, commits, PRs, or the user’s build
-system. Git, cargo/npm/etc., CI, and host editor tools stay outside Frigg.
-
-Harness-specific MCP registration or tool-order flukes (for example one-off
-schema-cache issues) are **outside the product contract** (`FUT-003`).
+Frigg provides source discovery, navigation and bounded reads. Use host tools to
+edit files, build, run tests and work with Git. Check `tools/list` in the client
+doing the work: a parent agent's connection does not establish that a child has one.
 
 ---
 
 ## Path-class and positive fallback matrix
 
-Mirrors the production skill top-screen **Positive fallback boundary**. Use this
-when deciding “Frigg, direct read, or shell?”
+Use this when deciding “Frigg, direct read, or shell?”
 
 ### Path classes (indexed surfaces)
 
@@ -43,14 +21,14 @@ Frigg classifies repository-relative paths roughly as:
 
 | `path_class` | Typical paths | Prefer |
 | --- | --- | --- |
-| `runtime` | `src/**`, `crates/**`, `app/**`, `lib/**`, root source files, framework runtime roots | Search + read with Frigg; default for implementation questions |
-| `support` | `tests/**`, fixtures, `vendor/**`, `node_modules/**`, `generated/**`, views in some layouts | Frigg when indexed; shell only if unindexed or build artifact |
+| `runtime` | `src/**`, `crates/*/src/**`, `app/**`, supported root source files | Search and read with Frigg for implementation questions |
+| `support` | `tests/**`, `examples/**`, `vendor/**`, `node_modules/**`, `generated/**`, `resources/views/**` | Frigg when indexed; shell for unindexed files or build artifacts |
 | `project` | manifests (`Cargo.toml`, …), configs, docs/skills when **not** gitignored | Frigg search when indexed; `read_file` when path known |
 | *unindexed / generated* | `target/**`, `.frigg/**`, `.git/**`, gitignored trees | Shell / direct disk — not Frigg search |
 
-Exact classification is implemented in `crates/cli/src/path_class.rs`. When in
-doubt for implementation work, scope with `path_class=runtime` and/or
-`path_regex` under runtime roots (see [Default `path_regex`](#default-path_regex-for-implementation-questions)).
+[Path classification](../crates/cli/src/path_class.rs) is a heuristic, not an
+ignore rule. Check [search scope](#default-path_regex-for-implementation-questions)
+before concluding that a file or symbol is missing.
 
 ### Positive fallback matrix
 
@@ -66,27 +44,6 @@ doubt for implementation work, scope with `path_class=runtime` and/or
 | **Indexed runtime source** | Only if Frigg unregistered / unavailable | `search_*`, nav, `read_match` / `read_file` | Parallel shell grep in the same turn as Frigg; “confirm” scoped zero without stale/unindexed reason |
 | **References / call graph** | — | `find_references`, `incoming_calls`, … when anchor exists | Shell `rg` as the primary reference pass when Frigg is healthy |
 
-**Always shell or host tool (skill list):**
-
-- `git status`, `git diff`, commit and branch operations
-- build output, test output, package-manager output
-- generated or ignored directories (e.g. `target/**`)
-- explicit live-disk verification after a write when freshness is not proven
-- Frigg unavailable / unregistered
-
-**Frigg or direct read (depending on path and goal):**
-
-- small authored manifests and config
-- project docs and fixtures when indexed, or direct read when path is known
-- newly created files before watch confirms ingestion
-- ignored paths that exist on disk but are not in the index
-
-**Never shell as a trust patch:**
-
-- source search under indexed runtime paths when Frigg is registered
-- “confirming” a scoped Frigg zero-hit without a stale or unindexed reason
-- references or call analysis when a symbol anchor exists
-
 ```text
 BAD:  Frigg search_text zero under path_regex=^crates/ → shell rg to “double-check”
 GOOD: trust scope/index diagnostics (or workspace gate) → broaden scope / adopt / wait / live-read touched paths only
@@ -95,15 +52,15 @@ BAD:  hybrid rank-1 → answer
 GOOD: hybrid → search_symbol / search_text → read_match
 
 BAD:  parallel shell grep + Frigg on indexed src in one turn
-GOOD: search_batch (when available) or parallel Frigg probes only
+GOOD: search_batch or parallel Frigg probes only
 ```
 
 ---
 
 ## Proof vs citation vs evidence packet
 
-Split read modes by **audience** (mirrors skill proof / citation cards and
-`futura.md` §9).
+For navigation or `impact_bundle`, copy the selected row's `target_ref` unchanged
+into `target`. Do not mix it with a symbol or location. For proof, read the source.
 
 ### Proof read (internal understanding)
 
@@ -113,27 +70,27 @@ search_* / nav hit
   → read_file(path, start_line, end_line) when no handle
 ```
 
-- Text mode returns raw source (no line prefixes) — fine for internal proof.
+- Text mode omits line prefixes. Bounded windows join lines with LF and omit the final terminator. For original line endings, use a whole-file `read_file` on UTF-8 text.
 - `match_id` is valid **only** with its own `result_handle` from the **same** call.
+- In `impact_bundle`, use the **section's** handle. `proof_targets_truncated` means some `next_actions` shortcuts were omitted, not that rows were dropped. Check each section's `execution`, `trust` and `completeness` separately.
 - Do not answer or edit from hybrid rank alone; exact pivot + proof window first.
 
-### Citation read (user-facing `start:end:path`)
+### Citation read
 
 ```text
 read_file(path, start_line, end_line, presentation_mode=json)
   → use start_line / end_line in the citation fence
 
-# when available:
-presentation_mode=citation   # LINE|content for citation-trained agents
+read_match(result_handle, match_id, presentation_mode=citation)
+  → LINE|content with 1-based line numbers
 ```
 
-Host/editor Read is acceptable when line-prefixed citation is required and Frigg
-citation mode is absent — without abandoning Frigg for every internal proof.
+Both `read_file` and `read_match` support `text`, `json` and `citation`.
 
 ### Evidence packet (review / security / multi-claim)
 
-For multi-finding reports (`FUT-022` — `EvidencePacket` types + skill shape;
-**no live MCP packet tool** yet), each claim carries a path/line witness:
+For multi-finding reports, give each claim a path and line range. Assemble the
+packet yourself: `frigg://policy/evidence-packet.json` is a template, not a tool.
 
 ```json
 {
@@ -163,30 +120,15 @@ Prefer Frigg handles over shell transcripts as witnesses.
 
 ## Workspace gate, not preamble
 
-`workspace` (and session attach / current-status surfaces) is a **trust gate**,
-not a mandatory first tool on every turn (`FUT-007`).
+Skip preflight when results are from the expected checkout and the index is ready.
+For an unexpected zero, wrong root or uncertain freshness, check `workspace` with
+`{}` or the known `repository_id`. [Open by path](operator-runbook.md#select-the-repository)
+only when needed. Reuse the ID and keep any `close_key` private. Each sessionless
+opening that returns a key needs its own close call.
 
-**Call `workspace(path=...)` when:**
-
-- session may be detached or default repo is wrong
-- multi-repo ambiguity
-- index errors or unexplained zero-hits
-- post-edit freshness for touched paths is uncertain
-
-**Skip `workspace` when:**
-
-- first search already hits expected repository paths
-- index is known ready for the task
-
-```text
-Call workspace IF trust changes (wrong repo, zero, stale, multi-repo, post-edit).
-Skip workspace IF the first Frigg hit is already in the expected tree.
-After gate: return to the real scenario tool (search / nav / proof) — do not
-treat workspace as the answer.
-```
-
-`workspace.freshness` is authoritative; the older `recommended_action`, `gate_hint`, and
-`fresh_enough_for` fields are derived compatibility projections retained for two minor releases.
+Check `index_hint` first: during indexing, symbol search and navigation can be incomplete
+even with `freshness.snapshot.state=ready`. Otherwise follow `freshness.post_edit.strategy`.
+The older `recommended_action`, `gate_hint` and `fresh_enough_for` fields summarize freshness.
 Read the three state axes before choosing a recovery, then inspect `dirty_scope`,
 `changed_paths_since_snapshot`, and any matching `tool_capabilities` row. Capability rows state
 the source basis, availability, path scope, and required recovery for a particular tool/path, so
@@ -194,36 +136,33 @@ they override an aggregate inference when they are present:
 
 | Authoritative state | Action |
 | --- | --- |
-| `snapshot=ready`, `dirty_scope=clean` | Use the snapshot on HTTP **or** stdio. Do not wait. |
-| Ready, known changed paths, leased `debouncing` / `refreshing` | `post_edit=wait_for_refresh`: wait briefly, then recheck `workspace`. |
-| Ready, dirty, `mode_off`, `no_lease`, `retry_backoff`, `blocked`, or `notify_degraded` | `can_converge_by_waiting=false`: direct-read touched paths; snapshot remains useful for untouched paths. |
-| `snapshot=missing`, `uninitialized`, or `error` | Call `workspace` with the path of the repository, which writes a missing index. If the state stays, run `frigg index`. |
-| `snapshot=detached` | Adopt the repository. |
-| `snapshot=unavailable` | Restore Frigg/service state before retrying. |
+| `snapshot.state=ready`, `dirty_scope=clean` | Use the snapshot on HTTP **or** stdio. Do not wait. |
+| Ready, dirty, leased `debouncing` / `refreshing` | `wait_for_refresh`: wait briefly, then recheck `workspace` by ID. |
+| Ready, dirty, `continuous.can_converge_by_waiting=false` | Read touched paths directly. If `dirty_scope=unknown_repository_dirtiness`, do not assume any other path is fresh. |
+| `snapshot.state=missing`, `uninitialized` or `error` | Opening the repository by path can create a missing index. If it remains unusable, run `frigg index`. |
+| `snapshot.state=detached` | Select or open the repository. |
+| `snapshot.state=unavailable` | Restore Frigg/service state before retrying. |
 
-HTTP is the shared-runtime transport and can carry leased watch refresh. Stdio is a valid
-single-client/ephemeral transport; its default watch is commonly `mode_off`, not broken. Do not
-blame ranking for a non-waitable stdio edit: use a touched-path live read or move shared work to
-HTTP. When recovery includes canonical `next_actions`, call the named existing MCP tool with its
-exact arguments; legacy suggestions are compatibility-only. After a touched edit, rerun the
-search/navigation producer before using `read_match` as proof.
+When recovery includes `next_actions`, call the named MCP tool with its exact
+arguments. After an edit, rerun the original search or navigation call before using
+`read_match` as proof. See [watch and storage recovery](operator-runbook.md#watch-and-storage-recovery)
+if the index stays stale.
 
 ---
 
 ## `.gitignore` behavior
 
-Frigg **follows `.gitignore`** (and related ignore rules; hard-excludes include
-`.frigg`, `.git`, and `target` — see README security notes).
+Frigg follows `.gitignore` and `.ignore`. A nested checkout opened as its own root
+uses its own ignore rules. An ordinary subdirectory inherits its parent's rules.
 
 ### What operators must know
 
 1. **Ignored paths are absent from indexed search.** A file can exist on disk
    and still never appear in `search_text` / `search_symbol` / `list_files` hits.
-2. **Local `/docs/` is a common case.** This repository gitignores `/docs/`.
-   Operator and product-contract files under `docs/` (including this runbook and
-   `futura.md`) are **not** discoverable via Frigg index search. That is correct
-   ignore behavior, not a ranking bug (`FUT-005` dogfood case in phase-0
-   inventory).
+2. **Check exceptions.** This repository's [`.gitignore`](../.gitignore) excludes
+   `/docs/*` but allows `performance.md`, `portable-cache.md` and `reference.md`.
+   The two operator runbooks still match the exclusion. Inspect the rule even for a
+   tracked file with `git check-ignore -v --no-index docs/futura-operator.md`.
 3. **When to direct-read:** known path on disk that is ignored or not yet
    ingested; small config/manifest by path; post-create before watch.
 4. **When not to shell-grep the whole repo:** indexed runtime source while Frigg
@@ -232,8 +171,9 @@ Frigg **follows `.gitignore`** (and related ignore rules; hard-excludes include
    - stop ignoring the path (adjust `.gitignore` / `.ignore`), **or**
    - move content under an indexed tree, **or**
    - keep it ignored and **direct-read** / shell only for those paths.
-6. **Skills and checked-in docs** that are *not* ignored remain searchable; do
-   not assume every `docs/` tree is ignored — only paths matching ignore rules.
+6. **Hidden is not ignored.** Set `include_hidden=true` on `list_files` or
+   `search_text` to include hidden paths. Ignore rules still apply, and `.git/`
+   and `.frigg/` stay excluded.
 
 ```text
 Default to path_regex under runtime roots for code questions.
@@ -253,21 +193,22 @@ Prefer **repo runtime roots**, not unscoped whole-tree probes:
 | This Frigg monorepo | `path_regex='^crates/'` (often `^crates/cli/src/`) |
 | Multi-root / framework | Real runtime dirs (`app/`, `lib/`, `packages/*/src/`, …) |
 
-Reasons:
+Without `path_class`, `search_symbol` searches runtime first and widens only
+when there is no runtime match. Use `path_class=any` to include tests alongside
+runtime matches. For `search_text`, use `path_regex` or `glob`, not `path_class`.
 
-- Scoped source questions are more precise.
-- Unscoped search may rank project docs, skills, or specs before runtime code.
-- This is **not** a ranking workaround for ignore — gitignored `/docs/` already
-  never enters the index.
-
-Also default `path_class=runtime` (or `include_tests=false` when available) for
-implementation questions unless tests are in scope.
+In `search_batch`, put filters on individual probes. Text accepts `path_regex`,
+`glob`, `include_hidden` and `pattern_type`; symbol accepts `path_regex` and
+`path_class`. Hybrid takes none of these. An unsupported filter rejects the
+whole batch before any probe runs.
 
 ---
 
 ## `frigg adopt`: default vs `--policy expanded`
 
-Install managed agent instructions and MCP client config into a project:
+Preview [client-specific setup](reference.md#4-add-client-configuration) with
+`frigg adopt --client amp --dry-run`, substituting your client. Check for skipped
+skill copies and any separate MCP registration step. To select project files directly:
 
 ```bash
 # Preview
@@ -285,127 +226,65 @@ frigg adopt --target agents-md --policy expanded
 | **Default** (omit `--policy`) | `crates/cli/assets/frigg-directive.md` | Lightweight Frigg-first pointer to `frigg-first-code-search` skill; no full scenario tables |
 | **`expanded`** | `crates/cli/assets/frigg-directive-expanded.md` | Compact picker + shell→Frigg one-liners + short fallback boundary; still points at skill for full cards |
 
-Other useful flags (README): `--all`, `--check` (CI drift), `--uninstall`,
-`--force`, targets such as `claude-md`, `cursor`, `mcp-project`, `hook`.
+Use `--check` for CI drift checks, `--uninstall` to remove managed entries and
+`--force` to replace a diverged MCP entry. The `hook` target is opt-in, not part
+of `--all`.
 
 Managed MCP JSON entries use **loopback HTTP only** (`type: http`, default
 `http://127.0.0.1:37444/mcp`) — keep `frigg serve` running for shared clients.
 `frigg adopt` does **not** write stdio `command` Frigg entries for managed MCP
 targets (stdio remains available for manual single-client configs).
 
-**Dual transport contract (not a quality hierarchy):**
+Loopback HTTP enables watch by default. Stdio defaults to `off`; explicit
+`--watch-mode auto` or `--watch-mode on` enables it. On either transport, check
+`workspace` for the repository's actual watch lease and freshness.
 
-| Transport | Product intent | Freshness |
-| --- | --- | --- |
-| Loopback HTTP + watch | Shared runtime, multi-client, subagents | Full post-edit / lease freshness |
-| Stdio (client-owned process) | One local client | Valid different contract; Auto watch often off |
-
-Stdio is not “broken Frigg.” Agents must not treat ranking or hybrid as the
-cause of staleness when `watch_status.reason` is `mode_off` / `no_lease` on a
-stdio session. Prefer path-scoped live-disk or move to HTTP when shared
-freshness is required. Adoption, watch freshness, and cache reuse are
-**HTTP-first** shared-runtime behaviors.
-
-### Local routing stats (`FUT-024`)
+## Local routing stats
 
 Opt-in, process-local only (no cloud telemetry):
 
 ```bash
 FRIGG_ROUTING_STATS=1 frigg serve
 # MCP resource: frigg://stats/routing
-# or from another terminal (same process only if stats were recorded there):
+# Or query the running HTTP server from another terminal:
 frigg stats
 frigg stats --json
 ```
 
-Counters: tool call counts by name, zero-hit count, recovery issued, handle
-failures, workspace gate uses. Healthy mix: Frigg search/nav dominant on
-indexed source; recovery fields used after zeros; near-zero shell trust patches.
-
-### SLO snapshot (`FUT-023`)
-
-Tracked snapshot + probe:
-
-- Snapshot: `crates/cli/assets/futura-slo-snapshot.md`
-- Probe (binding FUT-023): `scripts/futura_slo_probe.sh [OUTPUT_MD]`
-  - Runs **release** `futura_bench` head-to-head warm `search_text` vs subprocess `rg`
-  - Gate: `frigg.p95_ms <= rg.p95_ms * 1.5` (debug soft 2s only; 1.25× flaked under load)
-  - Alias: `cargo futura-bench` (release)
-  - Requires local `rg` installed
-
-Small-N synth fixture posture vs local `rg`. Large-repo monorepo p95 is
-**deferred** (not a silent green).
-
-**Do not** paste the full skill into default `AGENTS.md`. Larger in-repo policy
-is **opt-in only** via `--policy expanded`.
+The counters cover tool calls by name, zero-hit recoveries, recoveries issued,
+handle failures and workspace gate uses. They are shared across sessions in the
+server process and reset on restart. They do not count an agent's shell commands.
 
 ---
 
-## Re-probe checklist (after product or policy changes)
+## `frigg-futura-bench`
 
-Extracted from [`docs/futura.md`](futura.md) (Re-probe checklist). Run after any
-tool contract, skill, or recovery change:
-
-1. Re-run `frigg-futura-bench` fully:
-   - Debug contracts: `cargo test -p frigg --test futura_bench -- --nocapture`
-   - Binding SLO: `cargo futura-bench` or `scripts/futura_slo_probe.sh`
-2. Re-audit skill top screen against the scenario picker and BAD list
-   (`cargo test -p frigg --test futura_routing_scorecard`).
-3. Re-check zero-hit and recovery samples for search and navigation.
-4. Re-check handle stale/mixed failures (`handles_futura` tests).
-5. Re-check hybrid never-as-proof behavior.
-6. Re-check multi-language representative probes (lang board in bench).
-7. Update operator SLO snapshot if latency surfaces changed
-   (`FUTURA_SLO_OUT=crates/cli/assets/futura-slo-snapshot.md cargo futura-bench`).
-8. Update roadmap checkboxes and `futura.md` if contracts shifted.
-
-Also when the product contract changes:
-
-1. Edit `docs/futura.md` first.
-2. Update requirement IDs and scenario cards as needed.
-3. Adjust [`docs/futura-roadmap.md`](futura-roadmap.md) checkboxes in the same change.
-4. Extend `crates/cli/tests/futura_bench/**` when contracts are behavioral.
-5. Run this re-probe list.
-
----
-
-## `frigg-futura-bench` (shipped)
-
-Named evaluation harness (in-process **shipped** `FriggMcpServer` handlers, not
-a reimplementation):
+The [harness](../crates/cli/tests/futura_bench.rs) exercises the in-process MCP
+handlers, not the HTTP wire protocol. It uses a Frigg-shaped repository, a
+synthetic fixture and PHP, TypeScript and Python examples. Set
+`FUTURA_BENCH_DOGFOOD_ROOT` only for a trusted Frigg checkout where the suite
+can write `.frigg/`. Install `rg` for the comparison baseline.
 
 ```bash
-cargo test -p frigg --test futura_bench -- --nocapture   # debug: contracts + soft SLO
-cargo futura-bench                                       # release: contracts + FUT-023 gate
+cargo test -p frigg --features futura-bench --test futura_bench -- --nocapture
+cargo futura-bench  # release, including the latency gate
 ```
 
-Surfaces: dogfood (shaped fixture or `FUTURA_BENCH_DOGFOOD_ROOT`), synth, multi-lang.
-CI job `futura-bench` installs `rg` and runs **release**.
+The [release gate](../crates/cli/tests/futura_bench/slo.rs) requires warm
+`search_text` p95 **at or below 250 ms** on the small synthetic fixture. Debug
+requires p95 below two seconds. The ratio to a fresh `rg` subprocess is
+informational, not a pass condition. This is not a large-repository benchmark.
 
-Note: this is **not** an HTTP `tools/call` wire protocol suite; it exercises the
-same handler methods the MCP server exposes.
+The [CI job](../.github/workflows/ci.yml) uploads the release run's JSON summary
+(`FUTURA_BENCH_OUT`) and Markdown snapshot (`FUTURA_SLO_OUT`). To write a local
+snapshot, run `scripts/futura_slo_probe.sh [OUTPUT_MD]`. Omitting the path
+overwrites `crates/cli/assets/futura-slo-snapshot.md`.
 
----
+### After tool, recovery or policy changes
 
-## Operator quick links
-
-| Topic | Where |
-| --- | --- |
-| Product contract | [`docs/futura.md`](futura.md) |
-| Phase board | [`docs/futura-roadmap.md`](futura-roadmap.md) |
-| Phase 0 inventory | [`docs/futura-phase0-inventory.md`](futura-phase0-inventory.md) |
-| Runtime lifecycle (index / semantic / precise / watch) | [`docs/operator-runbook.md`](operator-runbook.md) |
-| Agent routing policy | `skills/frigg-first-code-search/SKILL.md` |
-| Deep tool parameters | skill `references/` (not skill top screen) |
-| Adopt / install | README “Add client configuration” |
-
----
-
-## Related idea notes (optional depth)
-
-| Note | Topic |
-| --- | --- |
-| `docs/ideas/non-code-fallback-boundary.md` | Path-class / shell boundary research |
-| `docs/ideas/workspace-adoption-gate.md` | Gate vs preamble probe notes |
-| `docs/ideas/flows/proof-and-citation-read.md` | Proof vs citation flows |
-| `docs/ideas/zero-hit-and-index-freshness.md` | Zero-hit / freshness |
+1. Check skill routing with `cargo test -p frigg --test futura_routing_scorecard`.
+2. Check mixed and stale handles with `cargo test -p frigg --test tool_handlers handles_futura`.
+3. Review zero-hit recovery, hybrid-to-source follow-ups and representative language results.
+   Extend the [fixtures and checks](../crates/cli/tests/futura_bench/) for changed behavior.
+4. Run the debug and release commands above. For comparisons on real repositories,
+   follow the [performance SOP](performance.md).

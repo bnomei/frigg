@@ -15,6 +15,8 @@ Use the diagnostic that matches the question:
 | Which repository will this client use? | MCP `workspace` reports the selected repository, its storage and watch lease, and freshness. It can open a repository and start indexing. |
 | What is on disk? | Run `frigg status --json` from the repository root. Read `repositories[].storage.index_state`, `db_path` and any `error`. This does not start a server or take a watch lease. `watch.configured_mode` is not live watch status. |
 
+If `frigg status --json` says `uninitialized` after a successful index, check `workspace` for the same root before rebuilding. The CLI status check looks up the path-derived ID. An index stored under a positional ID such as `repo-001` can still be `ready` in MCP, which reuses the database's sole repository partition.
+
 ## Connection and tool registration
 
 `frigg serve` listens at `http://127.0.0.1:37444/mcp` by default. Check the host, port and `/mcp` path on connection errors. If bearer authentication is configured, it also applies to the diagnostic endpoints. Compare `x-frigg-instance-id` across responses if you suspect a restart or different server processes.
@@ -74,7 +76,7 @@ Otherwise use `freshness.post_edit.strategy`. The top-level `recommended_action`
 
 `freshness.snapshot.state` describes the stored index, not whether watch is running. `freshness.dirty_scope` distinguishes `clean`, `known_changed_paths` and `unknown_repository_dirtiness`. In the last case an empty or absent `freshness.changed_paths_since_snapshot` does **not** mean clean. Treat index results across the repository as potentially stale.
 
-For a particular tool, check `freshness.tool_capabilities[]` for `source_basis`, `availability`, `path_scope` and any `required_recovery`. A live read cannot validate an old match location. On `STALE_HANDLE`, rerun the original search and use the new `result_handle` and `match_id` together. Session-based handles last up to five minutes, with at most 64 cached results. Sessionless matches can expire on source changes, idle cleanup, repository close or server restart.
+For a particular tool, check `freshness.tool_capabilities[]` for `source_basis`, `availability`, `path_scope` and any `required_recovery`. A live read cannot validate an old match location. On `STALE_HANDLE`, `MIXED_HANDLE` or `STALE_PROOF_ANCHOR`, rerun the original search and use the new `result_handle` and `match_id` together. Session-based handles last up to five minutes, with at most 64 cached results. Sessionless matches can expire on source changes, idle cleanup, repository close or server restart.
 
 ## Watch and storage recovery
 
@@ -82,7 +84,7 @@ Loopback HTTP enables watch by default. Stdio defaults to `off`; explicitly sett
 
 Check `repository.watch.active` and `repository.watch.lease_count` for the selected root. The process-wide `watch_active` flag alone does not establish that this root is watched. Sessions keep their leases while the repository is open. After 15 minutes without a tool call using the repository, Frigg can release its caches and the shared sessionless watcher. The next sessionless call using the root reacquires the watcher. Background work can delay cleanup but does not reset that timer.
 
-`freshness.continuous.state` distinguishes `mode_off`, `no_lease`, `active`, `debouncing` and `refreshing`. `active` can mean idle. Wait for edits only when `freshness.continuous.can_converge_by_waiting` is true and the strategy says to wait. For watch events in server logs, start the service with `frigg serve --verbose`.
+Wait for edits only when `freshness.continuous.can_converge_by_waiting` is true and the strategy says to wait. This requires a leased watcher in `debouncing` or `refreshing`. `active` can mean idle. In `mode_off`, `no_lease`, `retry_backoff`, `blocked` or `notify_degraded`, read touched paths directly. For watch events in server logs, start the service with `frigg serve --verbose`.
 
 | Symptom | What to check or do |
 | --- | --- |
@@ -96,11 +98,15 @@ Check `repository.watch.active` and `repository.watch.lease_count` for the selec
 
 ## Navigation coverage
 
-Frigg builds its own SCIP indexes under language directories such as `.frigg/rust/`. Its [built-in resolvers](../crates/cli/src/languages/resolvers.rs) cover Rust, Go, TypeScript, Java and Kotlin, PHP including Blade, Python, Lua, Roc, Nim, Goose, Blood and Rattle. They read source and manifests without building the project. Frigg can also run an installed external generator for a matching project. Supplied `.scip` or SCIP `.json` files in `.frigg/scip/` take precedence for the languages they cover.
+Frigg's [12 built-in SCIP resolvers](../crates/cli/src/languages/resolvers.rs) cover [14 source languages](../crates/cli/src/languages/registry.rs) without building the project. Java and Kotlin share the `kotlin` generator key and `.frigg/jvm/`. PHP and Blade share `php` and `.frigg/php/`. The other keys are `rust`, `go`, `typescript`, `python`, `lua`, `roc`, `nim`, `goose`, `blood` and `rattle`.
 
-Check `workspace` for `precise_hint` while generation runs. `precise_left_out` identifies languages omitted because the estimated memory cost exceeds the budget. Reduce the input with `precise.generation_excludes` in `.frigg/precise.json` or supply a SCIP artifact. Also check `precise.disabled_generators` and `precise.ingest_excludes` if expected coverage is missing.
+When coverage differs between machines, check the inputs in this order:
 
-Read `mode` on the **navigation response** and check `completeness` separately. A page can be complete even when the underlying index covers only part of the code.
+1. Look for `.scip` or SCIP `.json` files directly in `.frigg/scip/`. A matching file can suppress the **whole** built-in resolver, even when the file covers only part of the project. Check for stale artifacts and `precise.ingest_excludes` in [`.frigg/precise.json`](reference.md#precise-navigation-with-scip).
+2. Check `frigg --verbose index` for the selected tool. For matching projects Frigg prefers an external generator that passes its probe. It can find tools inside the project as well as on `PATH`. `precise.disabled_generators` disables generation for the key, **not** just the external tool. It does not prevent ingestion of supplied files.
+3. Check `workspace` for `precise_hint` during generation. `precise_left_out` can report that the estimated Java/Kotlin index exceeds the 1.5 GiB budget. Reduce the input with `precise.generation_excludes` or supply a SCIP file. Built-in resolvers also treat source files larger than 2 MiB as unreadable, even if you raise `--max-file-bytes`.
+
+Pass a chosen search row's `target_ref` unchanged as `target` to navigation. Check `target_selection.status`, `mode` and `completeness` separately. A page can be complete even when the underlying index covers only part of the code.
 
 | Mode | Interpretation |
 | --- | --- |
@@ -109,7 +115,9 @@ Read `mode` on the **navigation response** and check `completeness` separately. 
 | `heuristic_no_precise` | Frigg inferred matches from source. Check them with `read_file`, `search_symbol` or `search_structural`. |
 | `unavailable_no_precise` | The lookup lacks usable precise data. Do not interpret an empty result as proof that there are no references or callers. |
 
-For call hierarchy, check `availability` when present. `outgoing_calls` marks callees `provisional` even if the caller resolved precisely. Verify the call sites before relying on them.
+For call hierarchy, check `availability` when present. `outgoing_calls` marks callees `provisional` even if the caller resolved precisely. Verify the call sites before relying on them. In TypeScript, `enclosing_anonymous_callback` locates the callback that made the call; `source_symbol` names its enclosing owner. The resolver scans JavaScript and templates for possible uses of TypeScript names, not precise links there.
+
+Some missing definitions are expected. For instance, `implicit_parameter` on a Goose block's `it` means there is no written declaration. For [Rattle](reference.md#rattle), Frigg reads static build rules and program references, not computed Bazel dependencies or standalone proof symbols. Check the source with `search_text` before treating a missing link as evidence of absence.
 
 For generator failures, run `frigg --verbose index` and inspect each generator's tool, output path, artifact count and bytes, duration, failure class, detail and suggested next step. A generator can time out, fail or be missing without failing the whole command. Check the tool's environment and output, then rerun `frigg index`. External tools can execute repository code or write files; install and run them only for trusted projects.
 

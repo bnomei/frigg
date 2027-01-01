@@ -3,10 +3,17 @@
 //! The rules follow the Laravel Blade documentation and the HTML standard. [`parse`]
 //! pairs directives within lexical scopes before nesting elements and blocks.
 //! Embedded PHP is a source span, not a PHP syntax tree.
+//!
+//! Enable the `queries` feature to run structural queries over a parsed template.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+
+#[cfg(feature = "queries")]
+mod query;
+#[cfg(feature = "queries")]
+pub use query::{Captures, Query};
 
 /// After this many unterminated argument lists, search only [`SHORT_ARGUMENTS`]
 /// bytes per opener to avoid rescanning the remaining template for every `@if(`.

@@ -15,7 +15,6 @@ pub mod heap_trim;
 #[doc(hidden)]
 pub mod human_output;
 pub mod indexer;
-pub(crate) mod language_support;
 pub(crate) mod languages;
 mod manifest_validation;
 pub mod mcp;

@@ -1,17 +1,16 @@
 //! Offline embeddings with `frigg-embed` and the tokenizer from the same cached snapshot.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
-use frigg_embed::Model;
+use frigg_embed::TextModel;
 
 use super::local_model::{
     DEFAULT_LOCAL_EMBEDDING_MODEL, FRIGG_SEMANTIC_MODEL_CACHE_ENV, LocalModelArtifact,
     LocalModelError, complete_snapshot, damaged_file, require_prepared_local_model,
     resolve_model_alias,
 };
-use super::local_tokenizer::LocalTokenizer;
 use super::*;
 use crate::storage::DEFAULT_VECTOR_DIMENSIONS;
 
@@ -19,7 +18,7 @@ const LOCAL_BATCH_SIZE: usize = 256;
 const HF_HOME_ENV: &str = "HF_HOME";
 
 /// Checks the snapshot for missing or damaged files before loading it.
-pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<LocalModel, String> {
+pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<TextModel, String> {
     let snapshot = complete_snapshot(artifact)
         .map_err(|error| error.to_string())?
         .ok_or("no complete snapshot of the model")?;
@@ -29,43 +28,16 @@ pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<LocalModel, St
             file.display()
         ));
     }
-    LocalModel::load(&snapshot.join(&artifact.model_file))
+    TextModel::load(&snapshot.join(&artifact.model_file))
 }
 
 pub(super) trait LocalEmbeddingBackend: Send {
     fn embed(&mut self, input: &[String]) -> Result<Vec<Vec<f32>>, String>;
 }
 
-pub(super) struct LocalModel {
-    tokenizer: LocalTokenizer,
-    model: Model,
-}
-
-impl LocalModel {
-    /// Loads `model_file` and the tokenizer files beside it.
-    fn load(model_file: &Path) -> Result<Self, String> {
-        let failed = |path: &Path, error| format!("failed to read {}: {error}", path.display());
-        let read = |name| {
-            let path = model_file.with_file_name(name);
-            std::fs::read_to_string(&path).map_err(|error| failed(&path, error))
-        };
-        Ok(Self {
-            tokenizer: LocalTokenizer::from_json(
-                &read("tokenizer.json")?,
-                &read("tokenizer_config.json")?,
-            )?,
-            model: Model::load(model_file).map_err(|error| failed(model_file, error))?,
-        })
-    }
-}
-
-impl LocalEmbeddingBackend for LocalModel {
+impl LocalEmbeddingBackend for TextModel {
     fn embed(&mut self, input: &[String]) -> Result<Vec<Vec<f32>>, String> {
-        let texts = input
-            .iter()
-            .map(|text| self.tokenizer.encode(text))
-            .collect::<Vec<_>>();
-        Ok(self.model.embed(&texts))
+        Ok(self.embed_texts(input))
     }
 }
 

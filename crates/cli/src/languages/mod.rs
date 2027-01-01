@@ -2,7 +2,6 @@
 //! Use [`supported_language_for_path`] to check a tool's capability before selecting a parser.
 
 mod blade;
-pub(crate) mod blade_query;
 mod blood;
 mod go;
 mod goose;

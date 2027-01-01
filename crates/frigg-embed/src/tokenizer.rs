@@ -1,4 +1,4 @@
-//! BERT WordPiece tokenization for the local model, checked against `tokenizers`.
+//! BERT WordPiece tokenization for MiniLM, checked against `tokenizers`.
 //! Pinned Unicode character classes keep query token IDs compatible with stored indexes.
 
 use std::collections::HashMap;

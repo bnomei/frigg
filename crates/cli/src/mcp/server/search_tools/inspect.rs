@@ -457,7 +457,7 @@ impl FriggMcpServer {
                     format!("unsupported language `{value}` for structural search"),
                     Some(json!({
                         "language": value,
-                        "supported_languages": LanguageCapability::StructuralSearch.supported_language_names(),
+                        "supported_languages": LanguageCapability::StructuralSearch.supported_languages(),
                     })),
                 )
             })?;

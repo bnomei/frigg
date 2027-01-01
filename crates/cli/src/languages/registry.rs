@@ -17,99 +17,7 @@ use super::{
     blade, blood, go, goose, java, kotlin, lua, nim, php, python, rattle, roc, rust, typescript,
 };
 
-const DOCUMENT_SYMBOLS_LANGUAGES: &[SymbolLanguage] = &[
-    SymbolLanguage::Rust,
-    SymbolLanguage::Php,
-    SymbolLanguage::Blade,
-    SymbolLanguage::TypeScript,
-    SymbolLanguage::Python,
-    SymbolLanguage::Go,
-    SymbolLanguage::Kotlin,
-    SymbolLanguage::Java,
-    SymbolLanguage::Lua,
-    SymbolLanguage::Roc,
-    SymbolLanguage::Nim,
-    SymbolLanguage::Blood,
-    SymbolLanguage::Goose,
-    SymbolLanguage::Rattle,
-];
-const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
-    ".rs",
-    ".php",
-    ".blade.php",
-    ".ts",
-    ".tsx",
-    ".mts",
-    ".cts",
-    ".py",
-    ".pyi",
-    ".go",
-    ".kt",
-    ".kts",
-    ".java",
-    ".lua",
-    ".roc",
-    ".nim",
-    ".nims",
-    ".blood",
-    ".goose",
-    ".rt",
-];
-const STRUCTURAL_SEARCH_LANGUAGES: &[SymbolLanguage] = &[
-    SymbolLanguage::Rust,
-    SymbolLanguage::Php,
-    SymbolLanguage::Blade,
-    SymbolLanguage::TypeScript,
-    SymbolLanguage::Python,
-    SymbolLanguage::Go,
-    SymbolLanguage::Kotlin,
-    SymbolLanguage::Java,
-    SymbolLanguage::Lua,
-    SymbolLanguage::Roc,
-    SymbolLanguage::Nim,
-    SymbolLanguage::Blood,
-    SymbolLanguage::Goose,
-    SymbolLanguage::Rattle,
-];
-const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
-    ".rs",
-    ".php",
-    ".blade.php",
-    ".ts",
-    ".tsx",
-    ".mts",
-    ".cts",
-    ".py",
-    ".pyi",
-    ".go",
-    ".kt",
-    ".kts",
-    ".java",
-    ".lua",
-    ".roc",
-    ".nim",
-    ".nims",
-    ".blood",
-    ".goose",
-    ".rt",
-];
-const SYMBOL_CORPUS_LANGUAGES: &[SymbolLanguage] = &[
-    SymbolLanguage::Rust,
-    SymbolLanguage::Php,
-    SymbolLanguage::Blade,
-    SymbolLanguage::TypeScript,
-    SymbolLanguage::Python,
-    SymbolLanguage::Go,
-    SymbolLanguage::Kotlin,
-    SymbolLanguage::Java,
-    SymbolLanguage::Lua,
-    SymbolLanguage::Roc,
-    SymbolLanguage::Nim,
-    SymbolLanguage::Blood,
-    SymbolLanguage::Goose,
-    SymbolLanguage::Rattle,
-];
-const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
+const SOURCE_EXTENSIONS: &[&str] = &[
     ".rs",
     ".php",
     ".blade.php",
@@ -158,22 +66,6 @@ const SOURCE_FILTER_VALUES: &[&str] = &[
     "goose",
     "rattle",
     "rt",
-];
-const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
-    "rust",
-    "php",
-    "blade",
-    "typescript",
-    "python",
-    "go",
-    "kotlin",
-    "java",
-    "lua",
-    "roc",
-    "nim",
-    "blood",
-    "goose",
-    "rattle",
 ];
 
 thread_local! {
@@ -296,30 +188,11 @@ pub(crate) enum LanguageCapability {
 
 impl LanguageCapability {
     pub(crate) fn supported_languages(self) -> &'static [SymbolLanguage] {
-        match self {
-            LanguageCapability::DocumentSymbols => DOCUMENT_SYMBOLS_LANGUAGES,
-            LanguageCapability::StructuralSearch => STRUCTURAL_SEARCH_LANGUAGES,
-            LanguageCapability::SymbolCorpus => SYMBOL_CORPUS_LANGUAGES,
-            LanguageCapability::SourceFilter => DOCUMENT_SYMBOLS_LANGUAGES,
-        }
-    }
-
-    pub(crate) fn supported_language_names(self) -> &'static [&'static str] {
-        match self {
-            LanguageCapability::DocumentSymbols
-            | LanguageCapability::StructuralSearch
-            | LanguageCapability::SymbolCorpus
-            | LanguageCapability::SourceFilter => CANONICAL_LANGUAGE_NAMES,
-        }
+        &SymbolLanguage::ALL
     }
 
     pub(crate) fn supported_extensions(self) -> &'static [&'static str] {
-        match self {
-            LanguageCapability::DocumentSymbols => DOCUMENT_SYMBOLS_EXTENSIONS,
-            LanguageCapability::StructuralSearch => STRUCTURAL_SEARCH_EXTENSIONS,
-            LanguageCapability::SymbolCorpus => SYMBOL_CORPUS_EXTENSIONS,
-            LanguageCapability::SourceFilter => DOCUMENT_SYMBOLS_EXTENSIONS,
-        }
+        SOURCE_EXTENSIONS
     }
 
     pub(crate) fn unsupported_file_message(self, tool_name: &str) -> String {
@@ -550,12 +423,7 @@ impl SymbolLanguage {
     }
 
     pub(crate) fn supports(self, capability: LanguageCapability) -> bool {
-        match capability {
-            LanguageCapability::DocumentSymbols => DOCUMENT_SYMBOLS_LANGUAGES.contains(&self),
-            LanguageCapability::StructuralSearch => STRUCTURAL_SEARCH_LANGUAGES.contains(&self),
-            LanguageCapability::SymbolCorpus => SYMBOL_CORPUS_LANGUAGES.contains(&self),
-            LanguageCapability::SourceFilter => DOCUMENT_SYMBOLS_LANGUAGES.contains(&self),
-        }
+        capability.supported_languages().contains(&self)
     }
 
     pub(crate) const fn supports_semantic_chunking(self) -> bool {
