@@ -108,7 +108,7 @@ written! {
         Above(Arc<Above>),
         Member { info: &'p MemberInfo, types: Option<&'p Signature> },
         Type(&'p Ty),
-        Places(Places),
+        Places(Places<'p>),
         Blanks(&'p [Blank]),
         /// The only declaration is a fixed-arity Java method.
         JavaArity(u8),
@@ -124,11 +124,11 @@ written! {
 
     /// Possible locations of a top-level or nested declaration by name.
     #[derive(Debug, Clone, Default)]
-    pub struct Places {
+    pub struct Places<'p> {
         /// Declaring packages, or `None` above the location limit.
-        pub packages: Option<Arc<[PathId]>>,
+        pub packages: Option<&'p [PathId]>,
         /// Directly enclosing classes, or `None` above the location limit.
-        pub classes: Option<Arc<[Key]>>,
+        pub classes: Option<&'p [Key]>,
         /// An unparseable file mentions the name.
         pub is_in_gap: bool,
         /// A file mentioning the name has no known package.
@@ -1760,8 +1760,8 @@ impl Project {
                 let packages = self.placed.get(name).unwrap_or_default();
                 let classes = self.nested_in.get(name).unwrap_or_default();
                 let places = Places {
-                    packages: (packages.len() <= MAX_PLACES).then(|| packages.into()),
-                    classes: (classes.len() <= MAX_PLACES).then(|| classes.into()),
+                    packages: (packages.len() <= MAX_PLACES).then_some(packages),
+                    classes: (classes.len() <= MAX_PLACES).then_some(classes),
                     is_in_gap: self.gaps.has(*name),
                     is_anywhere: self.gaps.has_anywhere(*name),
                 };

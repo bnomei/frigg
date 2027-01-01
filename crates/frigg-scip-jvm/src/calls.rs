@@ -7,6 +7,7 @@
 use std::sync::LazyLock;
 
 use frigg_scip::{Key, Name};
+use smallvec::{SmallVec, smallvec};
 
 use crate::ast::{
     Argument, ClassKind, Construct, Constructed, Expr, ExprId, Flags, Ident, Lambda,
@@ -141,10 +142,12 @@ impl Bindings {
     }
 }
 
+/// `None` maps a Java argument to a Kotlin extension receiver, not a value parameter.
+type ArgumentPlaces = SmallVec<[Option<usize>; 2]>;
+
 /// Argument mapping and applicability for one candidate.
 struct Fit {
-    /// `None` maps a Java argument to a Kotlin extension receiver, not a value parameter.
-    places: Vec<Option<usize>>,
+    places: ArgumentPlaces,
     /// Java tries fixed arity without boxing, then with boxing, then expanded varargs.
     /// Kotlin uses only the first slot, with its own conversion rules.
     phases: [Likely; 3],
@@ -287,7 +290,7 @@ impl<'p> Coder<'_, '_, 'p> {
         &self,
         found: &Candidate<'p>,
         calling: &Calling,
-    ) -> Option<(Vec<Option<usize>>, usize)> {
+    ) -> Option<(ArgumentPlaces, usize)> {
         let values = &found.info.values;
         let passed = &calling.passed;
         let is_kotlin = self.view.is_kotlin();
@@ -298,8 +301,8 @@ impl<'p> Coder<'_, '_, 'p> {
         {
             return None;
         }
-        let mut places = Vec::with_capacity(passed.len());
-        let mut is_given = vec![false; values.len()];
+        let mut places = ArgumentPlaces::with_capacity(passed.len());
+        let mut is_given: SmallVec<[bool; 8]> = smallvec![false; values.len()];
         let mut next = 0;
         let has_receiver = found.types.is_some_and(|types| types.receiver.is_some());
         if has_receiver && !is_kotlin && passed.is_empty() {
@@ -1394,7 +1397,7 @@ impl<'p> Coder<'_, '_, 'p> {
             bindings.found = calling.types.iter().cloned().map(Some).collect();
         }
         let places = self.places(found, calling);
-        let (places, _) = places.unwrap_or_else(|| (vec![None; calling.passed.len()], 0));
+        let (places, _) = places.unwrap_or_else(|| (smallvec![None; calling.passed.len()], 0));
         // Parameters of the class are free only while a new object is made.
         let known = |ty: Ty| match is_constructor && found.args.is_empty() {
             true => ty,

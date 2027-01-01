@@ -20,7 +20,7 @@ use crate::calls::Calling;
 use crate::names::Tiers;
 use crate::project::{Proto, deeper};
 use crate::types::{Args, Likely, Null, Path, PathId, Ty};
-use crate::view::{Builtin, Link, Meaning, Place, Reach, View, path_of};
+use crate::view::{Builtin, Link, Meaning, Place, Reach, View};
 
 /// Receives links and local declarations during expression analysis.
 pub(crate) trait Sink {
@@ -1082,7 +1082,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 Literal::Unsigned | Literal::UnsignedLong => {
                     let is_literal = *literal == Literal::Unsigned;
                     let name = if is_literal { "UInt" } else { "ULong" };
-                    let class = self.view.class_in(&path_of("kotlin"), Name::of(name));
+                    let class = self.view.class_in(&[Name::of("kotlin")], Name::of(name));
                     let class = class.unwrap_or(Meaning::Open);
                     return On::Value(Value {
                         ty: self.view.type_with(&class, Args::NONE),
@@ -2290,11 +2290,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             if let Some(written) = written.filter(|written| !self.view.is_some(written)) {
                 return written.clone();
             }
-            let known = self.view.flat(value).into_iter().find_map(|value| {
+            let known = self.view.flat(value).iter().find_map(|value| {
                 let Ty::Class(above, args) = value else {
                     return None;
                 };
-                let written = self.view.as_class(&general, above)?;
+                let written = self.view.as_class(&general, *above)?;
                 let index = written
                     .as_slice()
                     .iter()

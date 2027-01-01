@@ -1,10 +1,12 @@
 //! File-scoped type and member lookup with JVM visibility and platform rules.
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::{Arc, LazyLock};
 
 use frigg_scip::{Budget, Key, Name};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::Jvm;
 use crate::ast::{
@@ -625,7 +627,7 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    fn places(&self, name: Name) -> Option<Places> {
+    fn places(&self, name: Name) -> Option<Places<'p>> {
         match self.ask(Question::Places(name))? {
             Answer::Places(places) => Some(places),
             _ => None,
@@ -709,20 +711,20 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    pub(crate) fn class_in(&self, package: &Path, name: Name) -> Option<Meaning> {
+    pub(crate) fn class_in(&self, package: &[Name], name: Name) -> Option<Meaning> {
         self.class_and_sight(package, name).map(|(found, _)| found)
     }
 
     /// Package lookup with a flag for uncertain source-set visibility.
-    fn class_and_sight(&self, package: &Path, name: Name) -> Option<(Meaning, bool)> {
+    fn class_and_sight(&self, package: &[Name], name: Name) -> Option<(Meaning, bool)> {
         let mut is_far = false;
         let found = self.class_with(package, name, &mut is_far)?;
         Some((found, is_far))
     }
 
-    fn class_with(&self, package: &Path, name: Name, is_far: &mut bool) -> Option<Meaning> {
+    fn class_with(&self, package: &[Name], name: Name, is_far: &mut bool) -> Option<Meaning> {
         // Private top-level classes are file-local.
-        if *package == self.keys.package
+        if package == self.keys.package.as_ref()
             && let Some(Some(own)) = self.own().classes.get(&name)
             && self.facts.classes[own.at()].flags.has(Flags::PRIVATE)
         {
@@ -1009,9 +1011,9 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     /// Flatten intersections and substitute bounds, using `Unknown` for unresolved components.
-    pub(crate) fn flat(&self, ty: &Ty) -> Vec<Ty> {
+    pub(crate) fn flat<'t>(&self, ty: &'t Ty) -> Cow<'t, [Ty]> {
         if !matches!(ty, Ty::Parameter(_) | Ty::All(_)) {
-            return vec![ty.clone()];
+            return Cow::Borrowed(std::slice::from_ref(ty));
         }
         let mut flat = Vec::new();
         let mut waiting = vec![ty.clone()];
@@ -1021,11 +1023,11 @@ impl<'a, 'p> View<'a, 'p> {
                 Some(Ty::All(parts)) => waiting.extend(parts.as_slice().iter().rev().cloned()),
                 Some(ty @ Ty::Parameter(_)) => waiting.push(self.bound(&ty)),
                 Some(ty) => flat.push(ty),
-                None => return flat,
+                None => return Cow::Owned(flat),
             }
         }
         flat.push(Ty::Unknown);
-        flat
+        Cow::Owned(flat)
     }
 
     /// Follow type parameter bounds, preserving non-parameter types.
@@ -1052,8 +1054,7 @@ impl<'a, 'p> View<'a, 'p> {
             if !self.spend(index) {
                 return None;
             }
-            let package = Path::from(&names[..index]);
-            match self.class_in(&package, *name) {
+            match self.class_in(&names[..index], *name) {
                 Some(Meaning::Class(class)) => {
                     let mut class = class;
                     for (used, name) in names.iter().enumerate().skip(index + 1) {
@@ -2611,28 +2612,28 @@ impl<'a, 'p> View<'a, 'p> {
         }
         // Kotlin prefers the most specific member of an intersection type.
         let is_cast = self.is_kotlin() && on == Reach::Object && matches!(ty, Ty::All(_));
-        let mut classes = Vec::new();
-        for ty in self.flat(ty) {
+        let mut classes = SmallVec::<[Key; 1]>::new();
+        for ty in self.flat(ty).iter() {
             // Kotlin has one class for `int` and `Integer`.
-            let ty = match self.unboxed(&ty) {
-                Some(primitive) if self.is_kotlin() => Ty::Primitive(primitive),
+            let ty = match self.unboxed(ty) {
+                Some(primitive) if self.is_kotlin() => &Ty::Primitive(primitive),
                 _ => ty,
             };
             match ty {
                 Ty::Class(class, args) => {
                     let first = out.found.len();
-                    self.add_class_members(class, &args, name, on, &mut out);
+                    self.add_class_members(*class, args, name, on, &mut out);
                     match is_cast {
-                        true => self.leave_to_library(&[class], first, &mut out),
-                        false => classes.push(class),
+                        true => self.leave_to_library(&[*class], first, &mut out),
+                        false => classes.push(*class),
                     }
                 }
                 Ty::Primitive(primitive) if self.is_kotlin() => {
-                    let class = self.known.numbers.of(primitive);
+                    let class = self.known.numbers.of(*primitive);
                     self.add_class_members(class, &Args::NONE, name, on, &mut out);
                 }
                 Ty::Array(element) if self.is_kotlin() => {
-                    self.add_class_members(self.known.array, &element, name, on, &mut out);
+                    self.add_class_members(self.known.array, element, name, on, &mut out);
                 }
                 Ty::Function { .. } | Ty::Void | Ty::Nothing | Ty::Array(_) | Ty::Primitive(_) => {}
                 // A class of a library has no members that the project declares.
