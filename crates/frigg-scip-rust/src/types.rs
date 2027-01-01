@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use crate::ast::{
     Argument, Ast, Field, Import, Item, ItemData, List, Name, Names, ParameterKind, PathId,
@@ -48,13 +49,15 @@ impl Deref for Args {
 }
 
 impl Args {
-    fn bounded(mut types: impl AsMut<[Ty]> + Into<Arc<[Ty]>>) -> Self {
-        let slice = types.as_mut();
+    fn bounded(types: impl AsRef<[Ty]> + Into<Arc<[Ty]>>) -> Self {
+        let slice = types.as_ref();
         if slice.is_empty() {
             return Self::default();
         }
         if are_large(slice.iter()) {
-            slice.fill(Ty::Unknown);
+            return Self(Some(
+                std::iter::repeat_n(Ty::Unknown, slice.len()).collect(),
+            ));
         }
         Self(Some(types.into()))
     }
@@ -68,7 +71,7 @@ impl From<Vec<Ty>> for Args {
 
 impl From<&[Ty]> for Args {
     fn from(types: &[Ty]) -> Self {
-        types.to_vec().into()
+        Self::bounded(types)
     }
 }
 
@@ -1564,10 +1567,10 @@ impl Reader<'_, '_> {
             }
         }
         let count = segments.len();
-        let mut found = Vec::with_capacity(count);
-        let (meaning, understood) =
-            self.view
-                .resolve_path(self.scope, self.ast, path, |_, meaning| found.push(meaning));
+        let mut found = SmallVec::<[Meaning; 2]>::with_capacity(count);
+        let (_, understood) = self
+            .view
+            .resolve_path(self.scope, self.ast, path, |_, meaning| found.push(meaning));
         let mut last = None;
         for (index, meaning) in found.iter().enumerate() {
             let res = match space {
@@ -1591,7 +1594,6 @@ impl Reader<'_, '_> {
             (self.link)(segments[index].span, target);
             last = res;
         }
-        let _ = meaning;
         let Some(res) = last else {
             for segment in &segments[understood.min(count)..] {
                 (self.link)(segment.span, Target::Open);

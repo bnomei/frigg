@@ -6,6 +6,7 @@ mod contracts;
 
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::ast::{
     Ast, Import, Intern, ItemData, List, LocalNames, Name, Path, PathId, Segment, Shape, Span,
@@ -795,8 +796,8 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             Kind::StringLiteral | Kind::RawStringLiteral => string_type(node.text(s.text)),
             Kind::UnitExpression | Kind::EmptyStatement => Ty::unit(),
-            Kind::ParenthesizedExpression => match node.parts().first() {
-                Some(inner) => self.expr(s, *inner, expected),
+            Kind::ParenthesizedExpression => match node.parts().next() {
+                Some(inner) => self.expr(s, inner, expected),
                 None => Ty::Unknown,
             },
             Kind::CallExpression => self.call(s, node, expected),
@@ -833,11 +834,10 @@ impl<'b, 'p> Body<'b, 'p> {
                     Ty::Tuple(parts) => parts,
                     _ => Args::default(),
                 };
-                let parts = node.parts();
-                let parts = parts.iter().filter(|part| part.k() != Kind::AttributeItem);
+                let parts = node.parts().filter(|part| part.k() != Kind::AttributeItem);
                 let parts = parts.enumerate().map(|(index, part)| {
                     let wanted = expected.get(index).cloned().unwrap_or(Ty::Unknown);
-                    let found = self.expr(s, *part, &wanted);
+                    let found = self.expr(s, part, &wanted);
                     self.better(found, &wanted)
                 });
                 let parts = parts.collect::<Vec<_>>();
@@ -899,19 +899,16 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             Kind::ForExpression => self.for_expression(s, node),
             Kind::ReturnExpression => {
-                if let Some(value) = node.parts().first() {
+                if let Some(value) = node.parts().next() {
                     let expected = self.result.clone();
-                    let found = self.expr(s, *value, &expected);
+                    let found = self.expr(s, value, &expected);
                     self.infer.coerce(&found, &expected);
                 }
                 Ty::Never
             }
             Kind::BreakExpression => {
                 let has_label = node.part(Kind::Label).is_some();
-                let value = node
-                    .parts()
-                    .into_iter()
-                    .find(|part| part.k() != Kind::Label);
+                let value = node.parts().find(|part| part.k() != Kind::Label);
                 let expected = match self.loops.last_mut() {
                     Some(around) if !has_label => {
                         around.has_break = true;
@@ -934,8 +931,8 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             Kind::ContinueExpression => Ty::Never,
             Kind::AwaitExpression => {
-                let future = match node.parts().first() {
-                    Some(future) => self.expr(s, *future, &Ty::Unknown),
+                let future = match node.parts().next() {
+                    Some(future) => self.expr(s, future, &Ty::Unknown),
                     None => Ty::Unknown,
                 };
                 let future = self.known(&future);
@@ -944,8 +941,8 @@ impl<'b, 'p> Body<'b, 'p> {
                     .output_of(&future, lang.into_future, Args::default(), Name::OUTPUT)
             }
             Kind::TryExpression => {
-                let value = match node.parts().first() {
-                    Some(value) => self.expr(s, *value, &Ty::Unknown),
+                let value = match node.parts().next() {
+                    Some(value) => self.expr(s, value, &Ty::Unknown),
                     None => Ty::Unknown,
                 };
                 self.success_of(&value)
@@ -960,8 +957,8 @@ impl<'b, 'p> Body<'b, 'p> {
                 }
                 Ty::Unknown
             }
-            Kind::ExpressionStatement => match node.parts().first() {
-                Some(inner) => self.expr(s, *inner, expected),
+            Kind::ExpressionStatement => match node.parts().next() {
+                Some(inner) => self.expr(s, inner, expected),
                 None => Ty::unit(),
             },
             _ => Ty::Unknown,
@@ -1038,17 +1035,16 @@ impl<'b, 'p> Body<'b, 'p> {
         {
             self.scope = module;
         }
-        let parts = node.parts();
         let made = match self.items {
             Some(_) => Vec::new(),
-            None => self.declare(s, &parts),
+            None => self.declare(s, node),
         };
         self.view.add_made(made);
         let mut result = Ty::unit();
         let mut is_diverging = false;
         let mut removal = Removal::KEPT;
-        let count = parts.len();
-        for (index, part) in parts.into_iter().enumerate() {
+        let mut parts = node.parts().peekable();
+        while let Some(part) = parts.next() {
             let kind = part.k();
             if kind == Kind::AttributeItem {
                 removal = removal.and(self.removal(s, part));
@@ -1056,7 +1052,7 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             let removal = std::mem::take(&mut removal);
             let is_item_call =
-                self.items.is_some() && item_call(part, index + 1 == count).is_some();
+                self.items.is_some() && item_call(part, parts.peek().is_none()).is_some();
             if is_declaration(kind)
                 || is_item_call
                 || matches!(
@@ -1080,18 +1076,16 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             // A `cfg` alternative can supply the tail value before the syntactic end of the block.
             let is_statement = kind == Kind::ExpressionStatement && part.has_token(";");
-            let is_last = index + 1 == count || !is_statement;
-            let is_value = is_last && !is_statement;
-            let wanted = if is_value { expected } else { &Ty::Unknown };
+            let wanted = if is_statement { &Ty::Unknown } else { expected };
             let inner = match kind {
-                Kind::ExpressionStatement => part.parts().first().copied(),
+                Kind::ExpressionStatement => part.parts().next(),
                 _ => Some(part),
             };
             self.is_statement = inner.is_some_and(|inner| inner.k() == Kind::MacroInvocation);
             let found = self.expr(s, part, wanted);
             self.is_statement = false;
             is_diverging |= matches!(found, Ty::Never);
-            result = if is_value { found } else { Ty::unit() };
+            result = if is_statement { Ty::unit() } else { found };
         }
         if is_diverging && result.is_unit() {
             return Ty::Never;
@@ -1100,13 +1094,13 @@ impl<'b, 'p> Body<'b, 'p> {
     }
 
     /// Resolve imports in expanded blocks; other generated items shadow names with open targets.
-    fn declare(&mut self, s: Text<'_>, parts: &[Node<'_>]) -> Vec<Made> {
+    fn declare(&mut self, s: Text<'_>, node: Node<'_>) -> Vec<Made> {
         let variables = self.variables.len();
         let (mut globs, mut names) = (Vec::new(), Vec::new());
         let mut removal = Removal::KEPT;
-        for part in parts {
+        for part in node.parts() {
             if part.k() == Kind::AttributeItem {
-                removal = removal.and(self.removal(s, *part));
+                removal = removal.and(self.removal(s, part));
                 continue;
             }
             let removal = std::mem::take(&mut removal);
@@ -1165,8 +1159,7 @@ impl<'b, 'p> Body<'b, 'p> {
     }
 
     fn removal_of(&self, s: Text<'_>, node: Node<'_>) -> Removal {
-        let parts = node.parts().into_iter();
-        let attributes = parts.filter(|part| part.k() == Kind::AttributeItem);
+        let attributes = node.parts().filter(|part| part.k() == Kind::AttributeItem);
         let removals = attributes.map(|part| self.removal(s, part));
         removals.fold(Removal::KEPT, Removal::and)
     }
@@ -1211,12 +1204,10 @@ impl<'b, 'p> Body<'b, 'p> {
     fn call(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
         let arguments = node
             .field(Field::Arguments)
-            .map(|list| list.parts())
-            .unwrap_or_default();
-        let arguments = arguments
             .into_iter()
+            .flat_map(NodeExt::parts)
             .filter(|part| part.k() != Kind::AttributeItem);
-        let arguments = arguments.collect::<Vec<_>>();
+        let arguments = arguments.collect::<SmallVec<[_; 4]>>();
         let Some(function) = node.field(Field::Function) else {
             return Ty::Unknown;
         };
@@ -1428,7 +1419,7 @@ impl<'b, 'p> Body<'b, 'p> {
     }
 
     fn unary(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
-        let Some(inner) = node.parts().first().copied() else {
+        let Some(inner) = node.parts().next() else {
             return Ty::Unknown;
         };
         let operator = node.children().next().map_or("", |first| first.kind());
@@ -1554,8 +1545,8 @@ impl<'b, 'p> Body<'b, 'p> {
     }
 
     fn index(&mut self, s: Text<'_>, node: Node<'_>) -> Ty {
-        let parts = node.parts();
-        let [value, index] = parts[..] else {
+        let mut parts = node.parts();
+        let (Some(value), Some(index), None) = (parts.next(), parts.next(), parts.next()) else {
             return Ty::Unknown;
         };
         let value = self.expr(s, value, &Ty::Unknown);
@@ -1612,7 +1603,7 @@ impl<'b, 'p> Body<'b, 'p> {
             Ty::Unknown => self.infer.fresh(),
             wanted => wanted,
         };
-        let parts = node.parts();
+        let parts = node.parts().collect::<SmallVec<[_; 4]>>();
         let count = match length {
             Some(length) => array_length(s.text, length),
             // `cfg` can change the element count.
@@ -1641,11 +1632,7 @@ impl<'b, 'p> Body<'b, 'p> {
         let found = node
             .field(Field::Name)
             .and_then(|name| self.struct_path(s, name));
-        let body = node
-            .field(Field::Body)
-            .map(|body| body.parts())
-            .unwrap_or_default();
-        for part in body {
+        for part in node.field(Field::Body).into_iter().flat_map(NodeExt::parts) {
             let removal = self.removal_of(s, part);
             if removal.is_kept() {
                 self.initializer(s, part, found.as_ref());
@@ -1697,8 +1684,8 @@ impl<'b, 'p> Body<'b, 'p> {
                     Some((def, _, arguments)) => Ty::Adt(*def, arguments.clone()),
                     None => Ty::Unknown,
                 };
-                if let Some(value) = part.parts().first() {
-                    let value = self.expr(s, *value, &wanted);
+                if let Some(value) = part.parts().next() {
+                    let value = self.expr(s, value, &wanted);
                     self.infer.coerce(&value, &wanted);
                 }
             }
@@ -1750,8 +1737,8 @@ impl<'b, 'p> Body<'b, 'p> {
         let Some(alternative) = node.field(Field::Alternative) else {
             return Ty::unit();
         };
-        let other = match alternative.parts().first() {
-            Some(branch) => self.expr(s, *branch, expected),
+        let other = match alternative.parts().next() {
+            Some(branch) => self.expr(s, branch, expected),
             None => Ty::Unknown,
         };
         let joined = self.join(None, then);
@@ -1763,11 +1750,8 @@ impl<'b, 'p> Body<'b, 'p> {
         let value = self.part(s, node, Field::Value, &Ty::Unknown);
         let value = self.known(&value);
         let mut joined = None;
-        let arms = node
-            .field(Field::Body)
-            .map(|body| body.parts())
-            .unwrap_or_default();
-        for arm in arms.into_iter().filter(|arm| arm.k() == Kind::MatchArm) {
+        let arms = node.field(Field::Body).into_iter().flat_map(NodeExt::parts);
+        for arm in arms.filter(|arm| arm.k() == Kind::MatchArm) {
             let start = self.variables.len();
             let removal = self.removal_of(s, arm);
             let outer = self.view.removal();
@@ -1934,7 +1918,7 @@ impl<'b, 'p> Body<'b, 'p> {
                     (_, Some(inner)) => (inner, Mode::Ref(true)),
                     (_, None) => (node, Mode::Ref(false)),
                 };
-                let mut parts = node.parts().into_iter();
+                let mut parts = node.parts();
                 let name = parts.find(|part| part.k() != Kind::MutableSpecifier);
                 if let Some(name) = name {
                     self.pattern(s, name, &ty, mode);
@@ -2328,7 +2312,7 @@ impl<'b, 'p> Body<'b, 'p> {
         if is_strict && root.has_error() {
             return None;
         }
-        let body = root.parts().first()?.field(Field::Body)?;
+        let body = root.parts().next()?.field(Field::Body)?;
         let s = Text {
             text: &snippet.text,
             origin: &snippet.origin,
@@ -2723,7 +2707,7 @@ impl<'b, 'p> Body<'b, 'p> {
         let body = tree
             .root_node()
             .parts()
-            .first()
+            .next()
             .and_then(|item| item.field(Field::Body));
         let pattern = body
             .and_then(|body| body.part(Kind::LetDeclaration))

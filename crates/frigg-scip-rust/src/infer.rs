@@ -1518,7 +1518,7 @@ impl<'v, 'p> Infer<'v, 'p> {
     /// Reversible lookup: no settling inside speculative attempts.
     fn find_settled_method(&mut self, receiver: &Ty, name: Name, scope: ModuleId) -> Lookup {
         // A method's receiver constraint alone cannot establish a free variable's type.
-        let mut trusted = Vec::new();
+        let mut trusted = SmallVec::<[_; 4]>::new();
         self.resolve(receiver).any(&mut |part| {
             if let Ty::Var(variable) = part
                 && matches!(self.variables[*variable as usize], Variable::Free)

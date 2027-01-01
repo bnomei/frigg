@@ -6,8 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Body, Field, Kind, Node, NodeExt, Origin, Span, Target, Text};
 
 pub(super) fn has_clauses(node: Node<'_>) -> bool {
-    node.language() != frigg_grammar_rust::LANGUAGE.into()
-        && node.iter_parts().any(reads_parameters)
+    node.language() != frigg_grammar_rust::LANGUAGE.into() && node.parts().any(reads_parameters)
 }
 
 fn reads_parameters(clause: Node<'_>) -> bool {
@@ -29,16 +28,13 @@ impl Body<'_, '_> {
         }
         self.view
             .spend(self.variables.len() + self.removed_variables.len());
-        let clauses = || {
-            node.iter_parts()
-                .filter(|part| part.k() == Kind::ContractClause)
-        };
+        let clauses = || node.parts().filter(|part| part.k() == Kind::ContractClause);
         let mut direct = FxHashSet::default();
         if let Some(list) = node
             .field(Field::Parameters)
             .filter(|list| !list.has_error())
         {
-            for part in list.iter_parts() {
+            for part in list.parts() {
                 let pattern = match part.k() {
                     Kind::SelfParameter => part.part(Kind::SelfValue),
                     Kind::Parameter => part.field(Field::Pattern),

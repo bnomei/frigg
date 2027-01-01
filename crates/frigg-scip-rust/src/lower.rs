@@ -103,7 +103,7 @@ impl<N: Intern> Lower<'_, N> {
                 let inner = node
                     .field(Field::Type)
                     .or_else(|| node.field(Field::Function))
-                    .or_else(|| node.parts().first().copied())?;
+                    .or_else(|| node.parts().next())?;
                 self.collect(inner, parts)?;
                 let arguments = self.arguments(node.field(Field::TypeArguments)?);
                 let last = parts.segments.last_mut()?;
@@ -111,7 +111,7 @@ impl<N: Intern> Lower<'_, N> {
                 last.has_arguments = true;
             }
             Kind::BracketedType => {
-                let inner = *node.parts().first()?;
+                let inner = node.parts().next()?;
                 if inner.k() == Kind::QualifiedType {
                     parts.own = Some(self.ty(inner.field(Field::Type)?));
                     parts.through = self.path(inner.field(Field::Alias)?);
@@ -136,10 +136,14 @@ impl<N: Intern> Lower<'_, N> {
                 last.has_arguments = true;
             }
             Kind::HigherRankedBound => self.collect(node.field(Field::Type)?, parts)?,
-            Kind::TupleType => match node.parts()[..] {
-                [only] => self.collect(only, parts)?,
-                _ => return None,
-            },
+            Kind::TupleType => {
+                let mut children = node.parts();
+                let only = children.next()?;
+                if children.next().is_some() {
+                    return None;
+                }
+                self.collect(only, parts)?;
+            }
             _ => return None,
         }
         Some(())
@@ -236,13 +240,15 @@ impl<N: Intern> Lower<'_, N> {
             }
             Kind::UnitType => Type::Tuple(List::default()),
             Kind::TupleType => {
-                let parts = node.parts();
-                if let [only] = parts[..]
+                let mut parts = node.parts().peekable();
+                let first = parts.next();
+                if let Some(only) = first
+                    && parts.peek().is_none()
                     && !node.has_token(",")
                 {
                     return self.read_type(only);
                 }
-                let parts = parts.into_iter().map(|part| self.ty(part));
+                let parts = first.into_iter().chain(parts).map(|part| self.ty(part));
                 let parts = parts.collect::<SmallVec<[TypeId; 4]>>();
                 Type::Tuple(List::of(&mut self.ast.type_lists, parts))
             }
@@ -260,7 +266,7 @@ impl<N: Intern> Lower<'_, N> {
                 // The grammar groups `dyn A + B` as `(dyn A) + B`.
                 let mut first = node;
                 while first.k() == Kind::BoundedType {
-                    first = *first.parts().first()?;
+                    first = first.parts().next()?;
                 }
                 let bounds = self.bounds(node);
                 match first.k() {
@@ -299,7 +305,7 @@ impl<N: Intern> Lower<'_, N> {
         let mut parameters = Vec::new();
         let mut predicates = Vec::new();
         let written = node.field(Field::TypeParameters);
-        for part in written.map(|written| written.parts()).unwrap_or_default() {
+        for part in written.into_iter().flat_map(NodeExt::parts) {
             let kind = match part.k() {
                 Kind::TypeParameter => ParameterKind::Type,
                 Kind::ConstParameter => ParameterKind::Const,
@@ -394,8 +400,8 @@ impl<N: Intern> Lower<'_, N> {
                 }
             }
             Kind::UseWildcard => {
-                match tree.parts().first() {
-                    Some(path) => drop(self.collect(*path, &mut parts)),
+                match tree.parts().next() {
+                    Some(path) => drop(self.collect(path, &mut parts)),
                     None => parts.is_global |= tree.has_token("::"),
                 }
                 let path = self.finish(parts);
@@ -459,7 +465,7 @@ impl<N: Intern> Lower<'_, N> {
             Some(inside) if inside.starts_with("self") => Visibility::Private,
             Some(inside) if inside.starts_with("super") => Visibility::Super,
             Some(inside) if inside.starts_with("in") => {
-                let path = modifier.parts().last().and_then(|path| self.path(*path));
+                let path = modifier.parts().last().and_then(|path| self.path(path));
                 path.map_or(Visibility::Crate, Visibility::In)
             }
             Some(_) => Visibility::Crate,
@@ -575,7 +581,7 @@ fn condition_text(tokens: &[Token<'_>]) -> String {
 
 pub(crate) fn condition(node: Node<'_>, text: &str) -> Option<String> {
     let attribute = node.part(Kind::Attribute)?;
-    let is_cfg = attribute.parts().first()?.text(text) == "cfg";
+    let is_cfg = attribute.parts().next()?.text(text) == "cfg";
     let arguments = attribute.field(Field::Arguments).filter(|_| is_cfg)?;
     let tokens = tokenize(arguments.text(text), &Origin::Offset(0));
     Some(condition_text(inside(&tokens)))
@@ -633,7 +639,7 @@ pub(crate) fn is_declaration(kind: Kind) -> bool {
 /// `thread_local! { static A: u8 = 1; }`. A block's tail expression remains a value.
 pub(crate) fn item_call(statement: Node<'_>, is_last: bool) -> Option<Node<'_>> {
     let (call, is_value) = match statement.k() {
-        Kind::ExpressionStatement => (*statement.parts().first()?, false),
+        Kind::ExpressionStatement => (statement.parts().next()?, false),
         _ => (statement, is_last),
     };
     if is_value || call.k() != Kind::MacroInvocation {
@@ -650,12 +656,10 @@ pub(crate) fn item_call(statement: Node<'_>, is_last: bool) -> Option<Node<'_>> 
 impl ItemReader<'_> {
     fn read(&mut self, container: Node<'_>, parent: Option<ItemIndex>, owner: Option<ItemIndex>) {
         let mut attributes = Attributes::default();
-        let parts = container.parts();
-        let last = parts.last().copied();
-        for node in parts {
-            let mut node = node;
+        let mut parts = container.parts().peekable();
+        while let Some(mut node) = parts.next() {
             if container.k() == Kind::Block {
-                match item_call(node, Some(node) == last) {
+                match item_call(node, parts.peek().is_none()) {
                     Some(call) => node = call,
                     None if node.k() == Kind::MacroInvocation => continue,
                     None => {}
@@ -687,7 +691,7 @@ impl ItemReader<'_> {
         let Some(attribute) = node.part(Kind::Attribute) else {
             return;
         };
-        let Some(name) = attribute.parts().first().copied() else {
+        let Some(name) = attribute.parts().next() else {
             return;
         };
         let name = name.text(self.lower.text);
@@ -816,8 +820,8 @@ impl ItemReader<'_> {
         // Distinguish item calls before unwrapping `name!(..);` expression statements.
         let is_item_call = node.k() == Kind::MacroInvocation;
         let node = match node.k() {
-            Kind::ExpressionStatement => match node.parts().first() {
-                Some(call) if call.k() == Kind::MacroInvocation => *call,
+            Kind::ExpressionStatement => match node.parts().next() {
+                Some(call) if call.k() == Kind::MacroInvocation => call,
                 _ => return self.find_blocks(node, &attributes.cfg, parent, owner),
             },
             _ => node,
@@ -1104,10 +1108,7 @@ impl ItemReader<'_> {
                     conditions.push((Part::Parameter(number), condition.into()));
                 }
             }
-            let first = list
-                .parts()
-                .into_iter()
-                .find(|part| part.k() != Kind::AttributeItem);
+            let first = list.parts().find(|part| part.k() != Kind::AttributeItem);
             if let Some(first) = first {
                 receiver = match first.k() {
                     Kind::SelfParameter => {
@@ -1150,12 +1151,11 @@ impl ItemReader<'_> {
         owner: Option<ItemIndex>,
     ) {
         if node.k() == Kind::Block {
-            let parts = node.parts();
-            let last = parts.last().copied();
-            let declares = |part: &Node<'_>| {
-                is_declaration(part.k()) || item_call(*part, Some(*part) == last).is_some()
-            };
-            if parts.iter().any(declares) {
+            let mut parts = node.parts().peekable();
+            while let Some(part) = parts.next() {
+                if !is_declaration(part.k()) && item_call(part, parts.peek().is_none()).is_none() {
+                    continue;
+                }
                 let index = self.items.len() as ItemIndex;
                 self.items.push(Item {
                     name: Name::NONE,
@@ -1175,7 +1175,7 @@ impl ItemReader<'_> {
                 return self.read(node, Some(index), owner);
             }
         }
-        for part in node.iter_parts() {
+        for part in node.parts() {
             if !matches!(
                 part.k(),
                 Kind::TokenTree | Kind::StringLiteral | Kind::AttributeItem

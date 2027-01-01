@@ -119,7 +119,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                     let Some(attribute) = part.part(Kind::Attribute) else {
                         continue;
                     };
-                    let Some(path) = attribute.parts().first().copied() else {
+                    let Some(path) = attribute.parts().next() else {
                         continue;
                     };
                     let mut ast = Ast::default();
@@ -255,8 +255,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                     self.define(field.span, Target::Field(id, NO_VARIANT, index));
                 }
                 self.derives(ast, id, derives);
-                let fields = node.field(Field::Body).map(|body| body.parts());
-                for field in fields.unwrap_or_default() {
+                for field in node.field(Field::Body).into_iter().flat_map(NodeExt::parts) {
                     let mut ast = Ast::default();
                     let mut lower = Lower {
                         text: s.text,
@@ -277,8 +276,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                     }
                 }
                 self.derives(ast, id, derives);
-                let variants = node.field(Field::Body).map(|body| body.parts());
-                for variant in variants.unwrap_or_default() {
+                for variant in node.field(Field::Body).into_iter().flat_map(NodeExt::parts) {
                     if let Some(value) = variant.field(Field::Value) {
                         self.body(id, blocks).value(s, value, &Ty::Unknown);
                     }
@@ -457,7 +455,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         {
             return;
         }
-        for part in node.iter_parts() {
+        for part in node.parts() {
             self.add_unseen(text, part, seen, references);
         }
         if node.k() == Kind::TokenTree {
@@ -485,7 +483,7 @@ fn signature_part(node: Node<'_>) -> Node<'_> {
 /// Skip built-in attributes and bare markers during fallback identifier scanning.
 fn is_plain_attribute(node: Node<'_>, text: &str) -> bool {
     let attribute = node.part(Kind::Attribute);
-    let name = attribute.and_then(|attribute| attribute.iter_parts().next());
+    let name = attribute.and_then(|attribute| attribute.parts().next());
     let Some(name) = name else {
         return true;
     };
