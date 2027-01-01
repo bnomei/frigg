@@ -320,7 +320,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
                 is_recording: true,
             },
             links: Vec::new(),
-            definitions: Vec::new(),
+            definitions: Vec::with_capacity(file.names as usize),
             next_local: 0,
             local_members: Default::default(),
             labels: FxHashMap::default(),
@@ -972,7 +972,7 @@ impl<'a, 'p> Resolver<'a, 'p> {
 
     /// `declares` makes parameter and result names visible to the function body.
     pub(crate) fn signature(&mut self, signature: &'a Signature, declares: bool) -> Ty {
-        let mut names = Vec::new();
+        let mut names = SmallVec::<[(Ident, Ty); 4]>::new();
         let mut list = |this: &mut Self, params: &'a [Params], is_variadic: bool| {
             let mut types = SmallVec::<[Ty; 6]>::new();
             for (number, group) in params.iter().enumerate() {

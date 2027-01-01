@@ -1,10 +1,12 @@
 //! Go member promotion, method sets and interface matching across embedding paths.
 
+use std::collections::hash_map::Entry;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use frigg_scip::Key;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::{SmallVec, smallvec};
 
 use crate::ast::Direction;
 use crate::names::{Name, Word};
@@ -83,31 +85,32 @@ pub(crate) struct MethodSet {
 
 /// The flag marks multiple shortest embedding paths, which prevent unqualified promotion.
 type Embedded = (Ty, bool);
+type Embeddings = SmallVec<[Embedded; 4]>;
 
 #[derive(Default)]
 struct Level {
-    found: Vec<Found>,
-    next: Vec<Embedded>,
+    found: SmallVec<[Found; 1]>,
+    next: Embeddings,
     has_outside: bool,
     has_unknown: bool,
     is_elsewhere: bool,
 }
 
 /// Merge equal-depth paths, excluding types already seen at shallower depths.
-fn once(level: Vec<Embedded>, seen: &mut FxHashSet<Ty>) -> Vec<Embedded> {
-    let mut numbers = FxHashMap::<Ty, usize>::default();
-    let mut all = Vec::<Embedded>::with_capacity(level.len());
+fn once(level: Embeddings, seen: &mut FxHashMap<Ty, usize>) -> Embeddings {
+    // Discovery numbers from this depth index `all`; older numbers hide the type.
+    let first = seen.len();
+    let mut all = Embeddings::new();
     for (ty, has_several) in level {
-        match numbers.get(&ty) {
-            Some(number) => all[*number].1 = true,
-            None if seen.contains(&ty) => {}
-            None => {
-                numbers.insert(ty, all.len());
+        match seen.entry(ty) {
+            Entry::Vacant(entry) => {
+                entry.insert(first + all.len());
                 all.push((ty, has_several));
             }
+            Entry::Occupied(entry) if *entry.get() >= first => all[*entry.get() - first].1 = true,
+            Entry::Occupied(_) => {}
         }
     }
-    seen.extend(all.iter().map(|(ty, _)| *ty));
     all
 }
 
@@ -231,13 +234,14 @@ impl Resolver<'_, '_> {
         if name.is_blank() {
             return Found::Missing;
         }
-        let mut level = vec![(self.behind_pointer(ty), false)];
-        let mut seen = FxHashSet::default();
+        let mut level = smallvec![(self.behind_pointer(ty), false)];
+        let mut seen = FxHashMap::default();
         let (mut has_outside, mut has_unknown) = (false, false);
         let mut is_elsewhere = false;
         let mut levels = 0;
         while !level.is_empty() {
-            let (mut found, mut next) = (Vec::new(), Vec::new());
+            let mut found = SmallVec::<[Found; 1]>::new();
+            let mut next = Embeddings::new();
             let is_too_much = levels > MAX_LEVELS || seen.len() + level.len() > MAX_EMBEDDED;
             if is_too_much || !self.spend(LEVEL_WORK * level.len()) {
                 return Found::Unclear;
@@ -469,12 +473,12 @@ impl Resolver<'_, '_> {
     /// Methods known to be callable through a pointer to the type.
     fn method_set(&mut self, ty: Ty) -> MethodSet {
         let mut set = MethodSet::default();
-        let mut level = vec![(ty, false)];
-        let mut seen = FxHashSet::default();
+        let mut level = smallvec![(ty, false)];
+        let mut seen = FxHashMap::default();
         let (mut has_outside, mut has_unknown) = (false, false);
         let mut levels = 0;
         while !level.is_empty() {
-            let mut next = Vec::new();
+            let mut next = Embeddings::new();
             // Equal-depth duplicates prevent promotion.
             let mut here = FxHashMap::<MemberName, Option<SetMethod>>::default();
             if levels > MAX_LEVELS || seen.len() + level.len() > MAX_EMBEDDED {

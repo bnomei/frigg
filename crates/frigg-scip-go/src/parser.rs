@@ -1366,6 +1366,10 @@ impl Parser<'_> {
                 _ => return operand,
             };
             let is_selector = matches!(after, After::Selector(_) | After::Unsettled(_));
+            if operand.after.is_empty() {
+                // A selector and a call fit without reserving four full expression nodes.
+                operand.after.reserve_exact(2);
+            }
             operand.after.push(after);
             if !is_selector {
                 operand = self.unsettled_without_end(operand, opening);
