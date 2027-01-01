@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use frigg_scip::{Budget, Key, Name, View};
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::TypeScript;
 use crate::calls::CallCache;
@@ -401,9 +401,10 @@ impl<'v, 'p> Checker<'v, 'p> {
         match entity {
             Some(Answer::Entity(Entity::Symbol(ids))) => {
                 _ = self.spend(ids.len());
-                let decls = ids.iter().map(|id| self.at_of(*id)).collect::<Vec<_>>();
-                let decls = decls.iter().filter(|at| at.index != NONE);
-                let decls = decls.copied().collect::<SmallVec<[At; 4]>>();
+                let decls = ids.iter().map(|id| self.at_of(*id));
+                let decls = decls
+                    .filter(|at| at.index != NONE)
+                    .collect::<SmallVec<[At; 4]>>();
                 match &decls[..] {
                     [] => Meant::Unknown,
                     [only] if self.decl(*only).kind == DeclKind::ImportAlias => {
@@ -454,16 +455,16 @@ impl<'v, 'p> Checker<'v, 'p> {
     }
 
     /// Collect merged declarations, returning `None` if the full set cannot be established.
-    fn find_merged(&mut self, at: At) -> Option<Vec<At>> {
+    fn find_merged(&mut self, at: At) -> Option<SmallVec<[At; 4]>> {
         let decl = self.decl(at);
         if !decl.has(flags::NAMED) {
-            return Some(vec![at]);
+            return Some(smallvec![at]);
         }
         let is_member = self
             .parent(at)
             .is_some_and(|parent| self.decl(parent).kind != DeclKind::Namespace);
         if decl.has(flags::LOCAL) || is_member {
-            let mut decls = Vec::new();
+            let mut decls = SmallVec::new();
             let mut next = some(decl.first).unwrap_or(at.index);
             while next != NONE && self.spend(8) {
                 decls.push(at.to(next));
@@ -475,7 +476,7 @@ impl<'v, 'p> Checker<'v, 'p> {
             && decl.parent == NONE
             && !self.answer.modules[module as usize].is_open
         {
-            let mut decls = Vec::new();
+            let mut decls = SmallVec::new();
             for (_, local) in self.own.modules[module as usize].names.locals_of(decl.name) {
                 if let Local::Decl { unit, decl } = local
                     && self.spend(1)
@@ -488,7 +489,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         }
         // Unit-local declarations cannot merge across files.
         let Some(id) = self.id_of(at) else {
-            return Some(vec![at]);
+            return Some(smallvec![at]);
         };
         let config = self.answer.config;
         match self.view.ask(Question::Merged { id, config }) {

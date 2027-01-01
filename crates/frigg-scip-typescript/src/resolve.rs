@@ -738,7 +738,7 @@ impl Resolver<'_, '_, '_, '_> {
             let kind = self.checker.decl(*at).kind;
             kind == DeclKind::EnumMember || kind.meaning().overlaps(meaning)
         });
-        let fitting = fitting.collect::<Vec<_>>();
+        let fitting = fitting.collect::<SmallVec<[At; 4]>>();
         if fitting.is_empty() && !decls.is_empty() {
             // A value-only binding cannot resolve a type reference such as `x: y`.
             return self.out.open(span);
@@ -758,7 +758,7 @@ impl Resolver<'_, '_, '_, '_> {
     fn decls(&mut self, span: Range<usize>, decls: &[At]) {
         let mut targets = SmallVec::<[Target; 4]>::new();
         let mut is_unknown = false;
-        let mut waiting = decls.to_vec();
+        let mut waiting = SmallVec::<[At; 4]>::from_slice(decls);
         waiting.reverse();
         let mut steps = 0;
         while let Some(at) = waiting.pop() {

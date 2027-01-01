@@ -237,13 +237,13 @@ impl<'b> Types<'b> {
         }
         entries.sort_by_key(|(at, _)| *at);
         entries.dedup_by_key(|(at, _)| *at);
-        let entries: Rc<[(At, Ty)]> = entries.into();
-        if let Some(env) = self.env_numbers.get(&entries) {
+        if let Some(env) = self.env_numbers.get(entries.as_slice()) {
             return *env;
         }
         if !self.keep(80 + 12 * entries.len()) {
             return Env::EMPTY;
         }
+        let entries: Rc<[(At, Ty)]> = entries.into();
         let env = Env(self.envs.len() as u32);
         self.envs.push(Rc::clone(&entries));
         self.env_numbers.insert(entries, env);

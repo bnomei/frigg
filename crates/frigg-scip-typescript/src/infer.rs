@@ -6,6 +6,7 @@
 //! declaration by keeping only part of the union.
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use std::rc::Rc;
 
@@ -145,7 +146,7 @@ impl Checker<'_, '_> {
     }
 
     pub(crate) fn union(&mut self, parts: Vec<Ty>) -> Ty {
-        let mut all = Vec::<Ty>::with_capacity(parts.len());
+        let mut all = SmallVec::<[Ty; 4]>::with_capacity(parts.len());
         let mut has_top = false;
         let mut waiting = parts;
         waiting.reverse();
@@ -180,7 +181,7 @@ impl Checker<'_, '_> {
         match all[..] {
             [] => Ty::NEVER,
             [only] => only,
-            _ => self.types.add_of(Data::Union(all.clone().into()), &all),
+            _ => self.types.add_of(Data::Union(Rc::from(&all[..])), &all),
         }
     }
 
@@ -666,13 +667,13 @@ impl Checker<'_, '_> {
 
     /// Unresolved alternatives; only facts shared by all choices are certain.
     pub(crate) fn choice(&mut self, parts: Vec<Ty>) -> Ty {
-        let mut all = Vec::<Ty>::with_capacity(parts.len());
+        let mut all = SmallVec::<[Ty; 4]>::with_capacity(parts.len());
         for part in parts {
             let inner = match self.types.data(part) {
-                Data::Choice(parts) => Rc::clone(parts),
-                _ => Rc::from([part]),
+                Data::Choice(parts) => &parts[..],
+                _ => std::slice::from_ref(&part),
             };
-            for part in inner.iter() {
+            for part in inner {
                 if !self.spend(all.len() + 1) || all.len() > 32 || *part == Ty::UNKNOWN {
                     return Ty::UNKNOWN;
                 }
@@ -684,12 +685,12 @@ impl Checker<'_, '_> {
         match all[..] {
             [] => Ty::UNKNOWN,
             [only] => only,
-            _ => self.types.add_of(Data::Choice(all.clone().into()), &all),
+            _ => self.types.add_of(Data::Choice(Rc::from(&all[..])), &all),
         }
     }
 
     pub(crate) fn intersection(&mut self, parts: Vec<Ty>) -> Ty {
-        let mut all = Vec::<Ty>::with_capacity(parts.len());
+        let mut all = SmallVec::<[Ty; 4]>::with_capacity(parts.len());
         let mut waiting = parts;
         waiting.reverse();
         while let Some(part) = waiting.pop() {
@@ -729,7 +730,7 @@ impl Checker<'_, '_> {
             [only] => only,
             _ => self
                 .types
-                .add_of(Data::Intersection(all.clone().into()), &all),
+                .add_of(Data::Intersection(Rc::from(&all[..])), &all),
         }
     }
 

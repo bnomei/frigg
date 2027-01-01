@@ -6,6 +6,7 @@ use std::ops::Range;
 use frigg_scip::Name;
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::config::{module_name, template_name};
 use crate::gaps::Gaps;
@@ -640,7 +641,7 @@ impl<'a> Lowerer<'a> {
     fn finish_unit(&mut self) {
         let mut uses = FxHashMap::<u32, usize>::default();
         let mut has_eval = false;
-        for (what, scope, meaning) in std::mem::take(&mut self.pending) {
+        for &(what, scope, meaning) in &self.pending {
             let name = match what {
                 Pending::Expr(number) => match &self.unit.exprs[number as usize] {
                     Expr::Name { binding, .. } => {
@@ -692,6 +693,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        self.pending.clear();
         // Direct eval can replace a `let` without a visible assignment in this unit.
         if has_eval {
             for &local in uses.keys() {
@@ -4302,7 +4304,7 @@ impl<'a> Lowerer<'a> {
         call: u32,
         mut may_be_keys: bool,
     ) -> Box<[u32]> {
-        let mut arguments = Vec::new();
+        let mut arguments = SmallVec::<[u32; 4]>::new();
         let list = list.map(|list| self.parts(list));
         for argument in list.into_iter().flatten() {
             let index = arguments.len() as u32;
@@ -4318,7 +4320,11 @@ impl<'a> Lowerer<'a> {
             }
             arguments.push(self.expr(argument, context));
         }
-        arguments.into()
+        if arguments.spilled() {
+            arguments.into_boxed_slice()
+        } else {
+            Box::from(arguments.as_slice())
+        }
     }
 
     fn call(&mut self, node: Node<'_>, context: u32) -> u32 {

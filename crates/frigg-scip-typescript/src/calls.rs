@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use frigg_scip::Name;
 
@@ -33,9 +34,9 @@ pub(crate) struct Signature {
 struct Inference {
     call: Option<At>,
     parameters: Vec<At>,
-    /// Candidates by priority and parameter. Earlier ranks win; odd ranks hold function
+    /// Candidates by parameter and priority. Earlier ranks win; odd ranks hold function
     /// inputs such as `T` in `(x: T) => void`.
-    candidates: [Vec<Vec<Ty>>; 8],
+    candidates: Vec<[Vec<Ty>; 8]>,
     rank: usize,
     /// Count matches including duplicates.
     finds: usize,
@@ -132,6 +133,7 @@ pub(crate) const SUBTYPE: Rules = Rules {
 #[derive(Debug, Default)]
 pub(crate) struct CallCache {
     signatures: Memo<(Ty, bool), Rc<[Signature]>>,
+    no_signatures: Rc<[Signature]>,
     chosen: Memo<(At, Ty), Option<Rc<Chosen>>>,
     inferred: Memo<(At, Ty, u32, u32), Option<Rc<Inference>>>,
     predicates: Memo<At, Option<(usize, Ty)>>,
@@ -185,7 +187,7 @@ enum Place {
     Argument {
         call: At,
         index: u32,
-        path: Vec<At>,
+        path: SmallVec<[At; 4]>,
     },
     Target(At),
 }
@@ -195,7 +197,7 @@ impl Inference {
         Self {
             call: None,
             parameters: parameters.to_vec(),
-            candidates: std::array::from_fn(|_| vec![Vec::new(); parameters.len()]),
+            candidates: vec![Default::default(); parameters.len()],
             rank: 0,
             finds: 0,
             seen: FxHashSet::default(),
@@ -210,7 +212,7 @@ impl Inference {
             return false;
         };
         self.finds += 1;
-        let all = &mut self.candidates[self.rank][index];
+        let all = &mut self.candidates[index][self.rank];
         if all.len() == MAX_CANDIDATES {
             // Keep the rank occupied: overflow must not promote weaker evidence.
             all.fill(Ty::UNKNOWN);
@@ -225,15 +227,16 @@ impl Inference {
     }
 
     fn found(&self) -> impl Iterator<Item = Candidates<'_>> {
-        let all = self.parameters.iter().enumerate();
-        all.map(|(index, parameter)| {
-            let ranks = self.candidates.chunks(2);
-            let mut ranks = ranks.map(|both| (&both[0][index], &both[1][index]));
-            let found = ranks.find(|(given, taken)| !(given.is_empty() && taken.is_empty()));
+        let all = self.parameters.iter().zip(&self.candidates);
+        all.map(|(parameter, candidates)| {
+            let (ranks, _) = candidates.as_chunks::<2>();
+            let found = ranks
+                .iter()
+                .find(|[given, taken]| !(given.is_empty() && taken.is_empty()));
             Candidates {
                 parameter: *parameter,
-                given: found.map_or(&[], |(given, _)| given),
-                taken: found.map_or(&[], |(_, taken)| taken),
+                given: found.map_or(&[], |[given, _]| given),
+                taken: found.map_or(&[], |[_, taken]| taken),
             }
         })
     }
@@ -254,12 +257,15 @@ impl<'v> Checker<'v, '_> {
         self.once(
             |this| &mut this.calls.signatures,
             (ty, is_new),
-            Rc::default(),
+            Rc::clone(&self.calls.no_signatures),
             |this| {
                 let all = this.deeper(Vec::new(), |this| this.find_signatures(ty, is_new));
                 if all.len() > MAX_OVERLOADS || !this.types.keep(48 * all.len()) {
                     this.cut();
-                    return Rc::default();
+                    return Rc::clone(&this.calls.no_signatures);
+                }
+                if all.is_empty() {
+                    return Rc::clone(&this.calls.no_signatures);
                 }
                 all.into()
             },
@@ -427,13 +433,13 @@ impl<'v> Checker<'v, '_> {
     }
 
     /// The parameters of a signature without `this`.
-    fn parameters_of(&self, signature: &Signature) -> Vec<At> {
+    fn parameters_of(&self, signature: &Signature) -> SmallVec<[At; 4]> {
         let Some(at) = signature.at else {
-            return Vec::new();
+            return SmallVec::new();
         };
         let all = self.decl(at).members.iter().map(|number| at.to(*number));
         let all = all.filter(|at| self.decl(*at).name != WORDS.this);
-        let all = all.collect::<Vec<_>>();
+        let all = all.collect::<SmallVec<_>>();
         _ = self.spend(all.len());
         all
     }
@@ -1645,8 +1651,7 @@ impl<'v> Checker<'v, '_> {
             }
             let inference = self.first_pass(call, &parts, &signature, &given);
             if is_only {
-                possible.push((signature, inference, false));
-                break;
+                return Some(Chosen(vec![(signature, inference)]));
             }
             let fits = self.fits(call, &parts, &signature, &inference, INFERRED);
             let is_behind = self.is_behind(&signature, &fallbacks);
@@ -1699,13 +1704,14 @@ impl<'v> Checker<'v, '_> {
         inference.call = Some(call);
         if !given.is_empty() {
             // Explicit type arguments disable inference.
-            for (candidates, ty) in inference.candidates[0].iter_mut().zip(given) {
-                candidates.push(*ty);
+            for (ranks, ty) in inference.candidates.iter_mut().zip(given) {
+                ranks[0].push(*ty);
             }
             // Omitted trailing parameters use defaults.
             let all = self.settled(&inference, true, signature.env);
-            for (candidates, (_, ty)) in inference.candidates[0].iter_mut().zip(all) {
-                *candidates = vec![ty];
+            for (ranks, (_, ty)) in inference.candidates.iter_mut().zip(all) {
+                ranks[0].clear();
+                ranks[0].push(ty);
             }
             return inference;
         }
@@ -2451,7 +2457,7 @@ impl<'v> Checker<'v, '_> {
 
     fn place_of(&self, context: At) -> Option<Place> {
         let mut context = context;
-        let mut path = Vec::new();
+        let mut path = SmallVec::new();
         while self.spend(1) {
             let next = match *self.context_node(context) {
                 Context::Argument { call, index } => {
@@ -2703,9 +2709,10 @@ impl<'v> Checker<'v, '_> {
     /// `T` captures all supplied properties and `Settings` supplies additional context.
     fn parameter_in(&mut self, signature: &Signature, ty: Ty) -> Option<(At, Vec<Ty>)> {
         let ty = self.non_null(ty);
-        let parts = match self.types.data(ty).clone() {
-            Data::Union(parts) => parts,
-            _ => Rc::new([ty]),
+        let data = self.types.data(ty).clone();
+        let parts = match &data {
+            Data::Union(parts) => &parts[..],
+            _ => std::slice::from_ref(&ty),
         };
         let own = |this: &Self, part: Ty| match *this.types.data(part) {
             Data::Parameter(at) if signature.parameters.contains(&at) => Some(at),
