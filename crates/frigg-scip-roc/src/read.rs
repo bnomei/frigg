@@ -6,6 +6,7 @@ use std::rc::Rc;
 use frigg_scip::{Budget, Key, Name, SymbolKind, View};
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use crate::Roc;
 use crate::facts::{
@@ -254,10 +255,10 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         Name::of(text)
     }
 
-    pub(crate) fn words(&self, node: Node<'_>) -> Vec<(Name, At)> {
+    pub(crate) fn words(&self, node: Node<'_>) -> SmallVec<[(Name, At); 2]> {
         let text = node.text(self.text);
         if !self.budget.spend(1 + text.len() / 8) {
-            return Vec::new();
+            return SmallVec::new();
         }
         let start = node.start_byte();
         let words = words(text).map(|(at, word)| {
@@ -268,7 +269,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
     }
 
     /// Stop at parse errors: in `Type., name`, `name` is not a member of `Type`.
-    pub(crate) fn path(&self, node: Node<'_>) -> Vec<(Name, At)> {
+    pub(crate) fn path(&self, node: Node<'_>) -> SmallVec<[(Name, At); 2]> {
         let mut words = self.words(node);
         if node.has_error()
             && let Some(error) = node.children().find(|part| part.is_error())
@@ -1538,10 +1539,7 @@ impl<'v, 'p, 't> Reader<'v, 'p, 't> {
         {
             arguments.resize(definition.parameters.len(), Ty::Unknown);
         }
-        Ty::Named {
-            id,
-            arguments: arguments.into(),
-        }
+        Ty::named(id, arguments)
     }
 
     pub(crate) fn any_of(&mut self, named: Named) -> Ty {

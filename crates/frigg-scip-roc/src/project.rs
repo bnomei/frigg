@@ -801,10 +801,7 @@ impl Project {
             arguments: arguments.collect(),
         };
         let bool = self.automatic(Name::of("Bool"))?;
-        let bool = Ty::Named {
-            id: Id::Key(self.declared[bool as usize].key),
-            arguments: [].into(),
-        };
+        let bool = Ty::named(Id::Key(self.declared[bool as usize].key), Vec::new());
         (&*value.name.text == "is_eq")
             .then(|| Scheme::of(Ty::function(vec![this.clone(), this], bool)))
     }
@@ -838,10 +835,8 @@ impl Scope for Seen<'_> {
                     return Ty::Unknown;
                 };
                 if ty.kind != TypeKind::Alias {
-                    return Ty::Named {
-                        id: Id::Key(self.project.declared[number as usize].key),
-                        arguments: arguments.into(),
-                    };
+                    let id = Id::Key(self.project.declared[number as usize].key);
+                    return Ty::named(id, arguments);
                 }
                 let inside = self.project.scope(self.project.inside(number), self.budget);
                 let backing = inside.ty(&ty.backing);

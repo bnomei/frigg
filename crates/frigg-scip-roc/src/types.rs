@@ -137,6 +137,15 @@ impl Change for Leaves<'_> {
 }
 
 impl Ty {
+    pub(crate) fn named(id: Id, arguments: Vec<Ty>) -> Self {
+        let arguments = if arguments.is_empty() {
+            Arc::default()
+        } else {
+            arguments.into()
+        };
+        Self::Named { id, arguments }
+    }
+
     pub(crate) fn function(parameters: Vec<Ty>, result: Ty) -> Self {
         Self::Function(Arc::new(Signature { parameters, result }))
     }
