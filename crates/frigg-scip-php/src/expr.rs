@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use frigg_scip::Name;
 use frigg_syntax::Node;
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::body::{Body, Rebindings};
 use crate::call::{Argument, Callee, add_own};
@@ -16,6 +16,7 @@ use crate::lower::{literal, literal_place, variable};
 use crate::names::{last_part, name_text};
 use crate::project::Origin;
 use crate::syntax::{Kind, NodeExt, Span};
+use crate::templates::values;
 use crate::types::{Scope, Ty, class_name};
 use crate::view::{Choice, Instance};
 
@@ -121,19 +122,23 @@ fn object_of_link(node: Node<'_>) -> Option<Node<'_>> {
 impl<'v> Body<'v, '_, '_> {
     /// Build a flow key only for expressions stable between assignments.
     fn path(&self, node: Node<'_>) -> Result<Path, NoPath> {
-        let mut steps = Vec::new();
+        let mut steps = SmallVec::<[_; 2]>::new();
         let mut length = 0;
         let mut next = Some(node);
         while let Some(node) = next {
-            if steps.len() == MAX_STEPS || length > MAX_PATH {
+            if steps.len() == MAX_STEPS {
                 return Err(NoPath::TooLong);
             }
             let (object, step) = self.path_step(node).ok_or(NoPath::Changes)?;
             length += step.len();
+            if length > MAX_PATH {
+                return Err(NoPath::TooLong);
+            }
             steps.push(step);
             next = object;
         }
         let mut path = Path::default();
+        path.text.reserve(length);
         while let Some(step) = steps.pop() {
             path.add(&step)?;
         }
@@ -199,15 +204,15 @@ impl<'v> Body<'v, '_, '_> {
         self.key_text(node).map(|key| Name::of(&key))
     }
 
-    fn key_text(&self, node: Node<'_>) -> Option<String> {
+    fn key_text(&self, node: Node<'_>) -> Option<Cow<'_, str>> {
         let text = match node.k() {
             Kind::Integer => {
                 let text = node.text(self.source);
                 let is_plain = text == "0"
                     || !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
-                is_plain.then(|| text.to_owned())
+                is_plain.then_some(Cow::Borrowed(text))
             }
-            _ if self.is_bare_key(node) => Some(node.text(self.source).to_owned()),
+            _ if self.is_bare_key(node) => Some(Cow::Borrowed(node.text(self.source))),
             _ => literal(node, self.source),
         };
         text.filter(|text| self.view.budget.spend(text.len() / 16))
@@ -256,7 +261,7 @@ impl<'v> Body<'v, '_, '_> {
         let Some(mut first) = object_of_link(node) else {
             return self.value(node);
         };
-        let mut links = vec![node];
+        let mut links: SmallVec<[_; 4]> = smallvec![node];
         while let Some(next) = object_of_link(first) {
             links.push(first);
             first = next;
@@ -306,11 +311,11 @@ impl<'v> Body<'v, '_, '_> {
         match node.k() {
             Kind::VariableName => self.variable(node),
             Kind::Parenthesized | Kind::Suppression => {
-                let inner = node.parts().into_iter().last();
+                let inner = node.iter_parts().last();
                 inner.map_or(Ty::Unknown, |inner| self.expr(inner))
             }
             Kind::Sequence => {
-                let types = node.parts().into_iter().map(|part| self.expr(part));
+                let types = node.iter_parts().map(|part| self.expr(part));
                 types.last().unwrap_or(Ty::Unknown)
             }
             Kind::ScopedCall => self.scoped_call(node),
@@ -791,7 +796,7 @@ impl<'v> Body<'v, '_, '_> {
     fn condition_inside(&mut self, node: Node<'_>) -> (Flow, Flow) {
         match node.k() {
             Kind::Parenthesized => {
-                if let Some(inner) = node.parts().into_iter().last() {
+                if let Some(inner) = node.iter_parts().last() {
                     return self.condition(inner);
                 }
             }
@@ -854,15 +859,13 @@ impl<'v> Body<'v, '_, '_> {
                     .any(|own| own.eq_ignore_ascii_case(name))
                 {
                     self.expr(node);
-                    let values = node.field("arguments").into_iter().flat_map(NodeExt::parts);
-                    let values = values.filter_map(|argument| argument.parts().into_iter().last());
-                    let values = values.collect::<Vec<_>>();
-                    if let [object, class, ..] = values[..] {
+                    let mut args = values(node.field("arguments"));
+                    if let (Some(object), Some(class)) = (args.next(), args.next()) {
                         self.dry += 1;
                         let ty = self.expr(object);
                         let class = self.expr(class);
                         self.dry -= 1;
-                        if values.len() == 2 || has_object(&ty) {
+                        if args.next().is_none() || has_object(&ty) {
                             let class = self.object_of(&class);
                             return self.split(object, &ty, &class);
                         }
@@ -1479,10 +1482,10 @@ impl<'v> Body<'v, '_, '_> {
         if !is_first && !name.eq_ignore_ascii_case("isInstanceOf") {
             return;
         }
-        let values = arguments.into_iter().flat_map(NodeExt::parts);
-        let values = values.filter_map(|argument| argument.parts().into_iter().last());
-        let values = values.take(2).collect::<Vec<_>>();
-        let [one, other] = values[..] else { return };
+        let mut args = values(arguments);
+        let (Some(one), Some(other)) = (args.next(), args.next()) else {
+            return;
+        };
         let (class, value) = if is_first { (one, other) } else { (other, one) };
         let Ok(path) = self.path(value) else { return };
         self.dry += 1;
@@ -1619,9 +1622,9 @@ impl<'v> Body<'v, '_, '_> {
             "compact" => self.compact(arguments),
             "eval" => self.forget_variables(),
             "assert" => {
-                let mut arguments = arguments.into_iter().flat_map(NodeExt::parts);
+                let mut arguments = arguments.into_iter().flat_map(NodeExt::iter_parts);
                 let first = arguments.next();
-                if let Some(condition) = first.and_then(|first| first.parts().into_iter().last()) {
+                if let Some(condition) = first.and_then(|first| first.iter_parts().last()) {
                     let (holds, otherwise) = self.condition(condition);
                     self.flow = otherwise;
                     arguments.for_each(|other| self.each(other));
@@ -1702,8 +1705,8 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     fn add_elements(&mut self, arguments: Option<Node<'_>>, ty: Ty) {
-        let first = arguments.and_then(|all| all.parts().into_iter().next());
-        let array = first.and_then(|first| first.parts().into_iter().last());
+        let first = arguments.and_then(|all| all.iter_parts().next());
+        let array = first.and_then(|first| first.iter_parts().last());
         let Some(array) = array else { return };
         self.dry += 1;
         let old = self.expr(array);
@@ -1713,8 +1716,7 @@ impl<'v> Body<'v, '_, '_> {
 
     /// `compact('one', ['two'])` reads `$one` and `$two`.
     fn compact(&mut self, arguments: Option<Node<'_>>) {
-        let values = arguments.into_iter().flat_map(NodeExt::parts);
-        for value in values.filter_map(|argument| argument.parts().into_iter().last()) {
+        for value in values(arguments) {
             if !matches!(
                 value.k(),
                 Kind::String | Kind::Encapsed | Kind::ArrayCreation

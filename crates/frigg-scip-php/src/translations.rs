@@ -46,8 +46,13 @@ pub fn translation_key_at(path: &str, source: &str, offset: usize) -> Option<Tra
                 .is_some_and(|place| place.contains(&offset)),
             None => range.contains(&offset),
         };
-        (contains(first.byte_range()) || contains(call.start_byte()..args.start_byte()))
-            .then(|| literal(first, text).map_or(TranslationKey::Dynamic, TranslationKey::Literal))
+        (contains(first.byte_range()) || contains(call.start_byte()..args.start_byte())).then(
+            || {
+                literal(first, text).map_or(TranslationKey::Dynamic, |key| {
+                    TranslationKey::Literal(key.into_owned())
+                })
+            },
+        )
     })
 }
 

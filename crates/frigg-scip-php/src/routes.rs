@@ -89,7 +89,7 @@ pub fn route_definition_offsets(source: &str, wanted: &str) -> Vec<usize> {
         if let Some(args) = group {
             // `Route::group(['as' => 'admin.'], ...)` can also supply the name prefix.
             let remaining = match (&args[..], name) {
-                ([_], Some(Some((prefix, _)))) => rest.strip_prefix(&prefix),
+                ([_], Some(Some((prefix, _)))) => rest.strip_prefix(prefix.as_ref()),
                 ([_], None) => Some(rest),
                 ([options, _], None) if options.k() == Kind::ArrayCreation => options
                     .parts()
@@ -98,7 +98,7 @@ pub fn route_definition_offsets(source: &str, wanted: &str) -> Vec<usize> {
                         let parts = entry.parts();
                         let [key, value] = parts[..] else { return None };
                         if literal(key, text)? == "as" {
-                            rest.strip_prefix(&literal(value, text)?)
+                            rest.strip_prefix(literal(value, text)?.as_ref())
                         } else {
                             Some(remaining)
                         }

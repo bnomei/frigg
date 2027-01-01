@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use frigg_grammar_php::LANGUAGE;
 use frigg_syntax::{Node, Parser, Tree};
+use smallvec::SmallVec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Span {
@@ -197,7 +198,10 @@ pub(crate) trait NodeExt<'t>: Sized {
     fn text(self, source: &str) -> &str;
     fn place(self) -> Span;
     /// Named children without comments.
-    fn parts(self) -> Vec<Node<'t>>;
+    fn iter_parts(self) -> impl Iterator<Item = Node<'t>>;
+    fn parts(self) -> SmallVec<[Node<'t>; 2]> {
+        self.iter_parts().collect()
+    }
     /// The first child of this kind.
     fn part(self, kind: Kind) -> Option<Node<'t>>;
     /// Whether a keyword or punctuation is a direct child.
@@ -228,10 +232,8 @@ impl<'t> NodeExt<'t> for Node<'t> {
         }
     }
 
-    fn parts(self) -> Vec<Node<'t>> {
-        self.named_children()
-            .filter(|child| !child.is_extra())
-            .collect()
+    fn iter_parts(self) -> impl Iterator<Item = Node<'t>> {
+        self.named_children().filter(|child| !child.is_extra())
     }
 
     fn part(self, kind: Kind) -> Option<Node<'t>> {

@@ -2,6 +2,7 @@
 //! identities; arrays retain element types and, when available, individual keys.
 
 use frigg_scip::{Name, stored};
+use smallvec::SmallVec;
 
 /// Bound structural growth from nested generic substitutions and unions.
 pub(crate) const MAX_SIZE: usize = 64;
@@ -97,10 +98,12 @@ stored! {
 
 /// Case-insensitive lookup key for PHP classes, functions and methods.
 pub(crate) fn class_name(name: &str) -> Name {
-    match name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        true => Name::of(&name.to_ascii_lowercase()),
-        false => Name::of(name),
+    if !name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return Name::of(name);
     }
+    let mut folded = SmallVec::<[u8; 64]>::from_slice(name.as_bytes());
+    folded.make_ascii_lowercase();
+    Name::of(str::from_utf8(&folded).expect("ASCII folding preserves UTF-8"))
 }
 
 impl Ty {

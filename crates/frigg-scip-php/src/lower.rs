@@ -1,5 +1,6 @@
 //! Lower PHP syntax to declaration facts and file-local spans for subsequent name resolution.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -86,13 +87,13 @@ impl Lowered {
 }
 
 /// Extract a bounded literal without interpolation and normalize escaped backslashes.
-pub(crate) fn literal(node: Node<'_>, source: &str) -> Option<String> {
+pub(crate) fn literal<'s>(node: Node<'_>, source: &'s str) -> Option<Cow<'s, str>> {
     if !matches!(node.k(), Kind::String | Kind::Encapsed) {
         return None;
     }
     let mut parts = node.named_children();
     let text = match (parts.next(), parts.next()) {
-        (None, _) => return Some(String::new()),
+        (None, _) => return Some(Cow::Borrowed("")),
         (Some(only), None) if only.k() == Kind::StringContent => only.text(source),
         // Escaped namespace separators split a class name into several syntax nodes.
         _ => {
@@ -106,7 +107,13 @@ pub(crate) fn literal(node: Node<'_>, source: &str) -> Option<String> {
                 .filter(|_| is_plain)?
         }
     };
-    (text.len() <= MAX_TEXT).then(|| text.replace("\\\\", "\\"))
+    (text.len() <= MAX_TEXT).then(|| {
+        if text.contains("\\\\") {
+            Cow::Owned(text.replace("\\\\", "\\"))
+        } else {
+            Cow::Borrowed(text)
+        }
+    })
 }
 
 pub(crate) fn is_identifier(text: &str) -> bool {
@@ -494,10 +501,10 @@ impl<'c> Lowering<'c> {
         if !is_define && !name.eq_ignore_ascii_case("class_alias") {
             return;
         }
-        let values = node.field("arguments").into_iter().flat_map(NodeExt::parts);
-        let values = values.filter_map(|argument| argument.parts().into_iter().last());
-        let values = values.take(2).collect::<Vec<_>>();
-        let [first, second] = values[..] else { return };
+        let mut args = values(node.field("arguments"));
+        let (Some(first), Some(second)) = (args.next(), args.next()) else {
+            return;
+        };
         if is_define {
             let Some(text) = literal(first, self.source) else {
                 return;
@@ -524,8 +531,8 @@ impl<'c> Lowering<'c> {
         if !name.eq_ignore_ascii_case("macro") {
             return None;
         }
-        let first = node.field("arguments")?.parts().into_iter().next()?;
-        let text = literal(first.parts().into_iter().last()?, self.source)?;
+        let first = node.field("arguments")?.iter_parts().next()?;
+        let text = literal(first.iter_parts().last()?, self.source)?;
         Some(class_name(&text))
     }
 
@@ -545,7 +552,7 @@ impl<'c> Lowering<'c> {
         let first = args.next()?;
         args.next()?;
         let name = literal(first, self.source)?;
-        is_identifier(&name).then(|| (name, literal_place(first)))
+        is_identifier(&name).then(|| (name.into_owned(), literal_place(first)))
     }
 
     /// A dynamic `class_alias` target makes any literal class name in the file a candidate.
@@ -705,7 +712,7 @@ impl<'c> Lowering<'c> {
                 Kind::MemberCall => node.field("object")?,
                 Kind::ScopedCall => node.field("scope")?,
                 Kind::Parenthesized => {
-                    node = node.parts().into_iter().last()?;
+                    node = node.iter_parts().last()?;
                     continue;
                 }
                 Kind::ArrayCreation => break self.casts(node, context),
@@ -820,9 +827,9 @@ impl<'c> Lowering<'c> {
                 return None;
             };
             let arguments = attribute.field("parameters").into_iter();
-            let first = arguments.flat_map(NodeExt::parts).next();
-            let class = first
-                .and_then(|first| self.class_value(first.parts().into_iter().last()?, context));
+            let first = arguments.flat_map(NodeExt::iter_parts).next();
+            let class =
+                first.and_then(|first| self.class_value(first.iter_parts().last()?, context));
             // An attribute without a class argument still identifies the hook.
             Some((name, class.unwrap_or(name)))
         });

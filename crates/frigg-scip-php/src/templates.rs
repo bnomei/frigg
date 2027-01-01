@@ -1,6 +1,7 @@
 //! Resolve Laravel view and component names against application, package and test registrations.
 //! Dots separate path segments; `package::view` selects a registered namespace.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use frigg_scip::{Budget, Key, Name, Suffix, Symbols, stored};
@@ -376,8 +377,8 @@ pub(crate) struct SetupReader<'c> {
 }
 
 pub(crate) fn values<'t>(arguments: Option<Node<'t>>) -> impl Iterator<Item = Node<'t>> {
-    let arguments = arguments.into_iter().flat_map(NodeExt::parts);
-    arguments.filter_map(|argument| argument.parts().into_iter().last())
+    let arguments = arguments.into_iter().flat_map(NodeExt::iter_parts);
+    arguments.filter_map(|argument| argument.iter_parts().last())
 }
 
 impl SetupReader<'_> {
@@ -497,7 +498,10 @@ impl SetupReader<'_> {
         second: Option<Node<'_>>,
         prefix: Option<Node<'_>>,
     ) -> Option<Setup> {
-        let text = |node: Node<'_>| self.class(node).or_else(|| literal(node, self.source));
+        let text = |node: Node<'_>| {
+            self.class(node)
+                .or_else(|| literal(node, self.source).map(Cow::into_owned))
+        };
         let is_given = |node: &Node<'_>| !node.text(self.source).eq_ignore_ascii_case("null");
         let mut to = text(first?);
         let name = match second.filter(is_given).map(text) {
@@ -523,7 +527,7 @@ impl SetupReader<'_> {
 
     fn class(&self, node: Node<'_>) -> Option<String> {
         if let Some(text) = literal(node, self.source) {
-            return text.contains('\\').then_some(text);
+            return text.contains('\\').then(|| text.into_owned());
         }
         let parts = node.parts();
         let ([class, name], Kind::ClassConstant) = (&parts[..], node.k()) else {
@@ -622,7 +626,7 @@ impl SetupReader<'_> {
     }
 }
 
-enum Step {
-    Into(String),
+enum Step<'s> {
+    Into(Cow<'s, str>),
     Up(usize),
 }
