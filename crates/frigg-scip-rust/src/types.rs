@@ -110,19 +110,23 @@ impl From<Ty> for Inner {
 }
 
 /// Oversized bounds retain trait identities and arities but lose associated type bindings.
+/// Empty lists need neither an allocation nor a shared reference count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Bounds(Arc<[Bound]>);
+pub(crate) struct Bounds(Option<Arc<[Bound]>>);
 
 impl Deref for Bounds {
     type Target = [Bound];
 
     fn deref(&self) -> &[Bound] {
-        &self.0
+        self.0.as_deref().unwrap_or_default()
     }
 }
 
 impl From<Vec<Bound>> for Bounds {
     fn from(mut bounds: Vec<Bound>) -> Self {
+        if bounds.is_empty() {
+            return Self::default();
+        }
         let types = bounds.iter().flat_map(|bound| {
             let bindings = bound.bindings.iter().map(|(_, ty)| ty);
             bound.arguments.iter().chain(bindings)
@@ -130,16 +134,48 @@ impl From<Vec<Bound>> for Bounds {
         if are_large(types) {
             for bound in &mut bounds {
                 bound.arguments = vec![Ty::Unknown; bound.arguments.len()].into();
-                bound.bindings = Arc::default();
+                bound.bindings = Bindings::default();
             }
         }
-        Self(bounds.into())
+        Self(Some(bounds.into()))
     }
 }
 
 impl FromIterator<Bound> for Bounds {
     fn from_iter<I: IntoIterator<Item = Bound>>(bounds: I) -> Self {
         bounds.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+/// Associated type bindings; empty lists avoid allocating an `Arc`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Bindings(Option<Arc<[(Name, Ty)]>>);
+
+impl Deref for Bindings {
+    type Target = [(Name, Ty)];
+
+    fn deref(&self) -> &[(Name, Ty)] {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
+impl From<Vec<(Name, Ty)>> for Bindings {
+    fn from(bindings: Vec<(Name, Ty)>) -> Self {
+        if bindings.is_empty() {
+            Self::default()
+        } else {
+            Self(Some(bindings.into()))
+        }
+    }
+}
+
+impl<const COUNT: usize> From<[(Name, Ty); COUNT]> for Bindings {
+    fn from(bindings: [(Name, Ty); COUNT]) -> Self {
+        if COUNT == 0 {
+            Self::default()
+        } else {
+            Self(Some(bindings.into()))
+        }
     }
 }
 
@@ -190,7 +226,7 @@ pub(crate) struct Bound {
     /// Excludes `Self`.
     pub arguments: Args,
     /// Associated type bindings such as `Item = u8`.
-    pub bindings: Arc<[(Name, Ty)]>,
+    pub bindings: Bindings,
 }
 
 impl Bound {
@@ -199,11 +235,11 @@ impl Bound {
             implemented: Some(implemented),
             is_outside: false,
             arguments: Args::default(),
-            bindings: Arc::default(),
+            bindings: Bindings::default(),
         }
     }
 
-    fn change(&self, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Self> {
+    fn change<F: FnMut(&Ty) -> Option<Ty>>(&self, change: &mut F) -> Option<Self> {
         let arguments = change_all(&self.arguments, change);
         let mut bindings = None;
         for (index, (_, bound)) in self.bindings.iter().enumerate() {
@@ -218,21 +254,21 @@ impl Bound {
             implemented: self.implemented,
             is_outside: self.is_outside,
             arguments: arguments.unwrap_or_else(|| self.arguments.clone()),
-            bindings: bindings.map_or_else(|| self.bindings.clone(), Arc::from),
+            bindings: bindings.map_or_else(|| self.bindings.clone(), Bindings::from),
         })
     }
 
     pub(crate) fn substitute(&self, arguments: &[Ty]) -> Self {
-        let change = &mut |ty: &Ty| ty.parameter_from(arguments);
-        self.change(change).unwrap_or_else(|| self.clone())
+        let mut change = |ty: &Ty| ty.parameter_from(arguments);
+        self.change(&mut change).unwrap_or_else(|| self.clone())
     }
 
-    pub(crate) fn map(&self, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Self {
+    pub(crate) fn map<F: FnMut(&Ty) -> Option<Ty>>(&self, change: &mut F) -> Self {
         self.change(change).unwrap_or_else(|| self.clone())
     }
 }
 
-fn change_all(list: &Args, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Args> {
+fn change_all<F: FnMut(&Ty) -> Option<Ty>>(list: &Args, change: &mut F) -> Option<Args> {
     if let [ty] = &**list {
         return ty.change(change).map(|new| [new].into());
     }
@@ -271,7 +307,7 @@ impl Ty {
     }
 
     /// Descend when `change` returns `None`; return `None` if no part was replaced.
-    pub(crate) fn change(&self, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Self> {
+    pub(crate) fn change<F: FnMut(&Ty) -> Option<Ty>>(&self, change: &mut F) -> Option<Self> {
         if let Some(new) = change(self) {
             return Some(new);
         }
@@ -315,11 +351,11 @@ impl Ty {
     }
 
     pub(crate) fn substitute(&self, arguments: &[Ty]) -> Self {
-        let change = &mut |ty: &Self| ty.parameter_from(arguments);
-        self.change(change).unwrap_or_else(|| self.clone())
+        let mut change = |ty: &Self| ty.parameter_from(arguments);
+        self.change(&mut change).unwrap_or_else(|| self.clone())
     }
 
-    pub(crate) fn any(&self, test: &mut dyn FnMut(&Ty) -> bool) -> bool {
+    pub(crate) fn any<F: FnMut(&Ty) -> bool>(&self, test: &mut F) -> bool {
         if test(self) {
             return true;
         }
@@ -373,7 +409,7 @@ impl Ty {
     }
 }
 
-fn change_bounds(bounds: &Bounds, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Bounds> {
+fn change_bounds<F: FnMut(&Ty) -> Option<Ty>>(bounds: &Bounds, change: &mut F) -> Option<Bounds> {
     let mut changed: Option<Vec<Bound>> = None;
     for (index, bound) in bounds.iter().enumerate() {
         if let Some(new) = bound.change(change) {
@@ -452,12 +488,11 @@ impl<'p> View<'p> {
     pub(crate) fn new(project: &'p Project, work: Work) -> Self {
         Self {
             asked: Some(RefCell::default()),
-            work: Rc::new(work),
-            ..Self::silent(project)
+            ..Self::silent(project, Rc::new(work), Rc::default())
         }
     }
 
-    pub(crate) fn silent(project: &'p Project) -> Self {
+    fn silent(project: &'p Project, work: Rc<Work>, disputed_by: Rc<Cell<Removal>>) -> Self {
         Self {
             project,
             names: &project.names,
@@ -466,9 +501,9 @@ impl<'p> View<'p> {
             removal: Cell::default(),
             allows_removed: Cell::new(false),
             has_skipped: Cell::new(false),
-            disputed_by: Rc::default(),
+            disputed_by,
             made: RefCell::default(),
-            work: Rc::new(Work::new(MAX_HEADER_WORK)),
+            work,
         }
     }
 
@@ -523,9 +558,11 @@ impl<'p> View<'p> {
         self.ask_def(id);
         Self {
             removal: Cell::new(self.removal().and(self.project.def(id).removal)),
-            disputed_by: Rc::clone(&self.disputed_by),
-            work: Rc::clone(&self.work),
-            ..Self::silent(self.project)
+            ..Self::silent(
+                self.project,
+                Rc::clone(&self.work),
+                Rc::clone(&self.disputed_by),
+            )
         }
     }
 
@@ -1091,10 +1128,7 @@ impl DefTypes {
     /// Cacheable signature without file-local links.
     pub(crate) fn new(project: &Project, id: DefId, work: &Work) -> Self {
         let limit = MAX_HEADER_WORK.min(work.left());
-        let view = View {
-            work: Rc::new(Work::new(limit)),
-            ..View::silent(project)
-        };
+        let view = View::silent(project, Rc::new(Work::new(limit)), Rc::default());
         let removal = project.def(id).removal;
         view.set_removal(removal);
         let mut types = Self::read(&view, id, &mut |_, _| ());
@@ -1245,7 +1279,7 @@ impl Reader<'_, '_> {
                     output = match self.view.lang.future {
                         Some(future) => Ty::Impl(
                             vec![Bound {
-                                bindings: Arc::from([(Name::OUTPUT, output)]),
+                                bindings: Bindings::from([(Name::OUTPUT, output)]),
                                 ..Bound::plain(future)
                             }]
                             .into(),

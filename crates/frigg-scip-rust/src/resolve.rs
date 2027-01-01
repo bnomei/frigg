@@ -52,18 +52,20 @@ pub(crate) fn resolve_file<'p>(
     let mut origin = Origin::Offset(0);
     for unit in project.units_in_file(file) {
         let snippet;
+        let expanded_tree;
         let (tree, text) = match unit.call {
-            None => (tree.clone(), text),
+            None => (&tree, text),
             Some(call) => {
                 let Some(expanded) = view.expand_call(call) else {
                     continue;
                 };
                 snippet = expanded;
-                let Some(tree) = parse(project.dialect.grammar, &snippet.text) else {
+                let Some(parsed) = parse(project.dialect.grammar, &snippet.text) else {
                     continue;
                 };
+                expanded_tree = parsed;
                 origin = snippet.origin;
-                (tree, &*snippet.text)
+                (&expanded_tree, &*snippet.text)
             }
         };
         let s = Text {
@@ -76,9 +78,11 @@ pub(crate) fn resolve_file<'p>(
         }
     }
     let mut links = resolver.finish(text, tree.root_node());
-    let left_out = left_out.into_iter().map(|span| (span, Target::Open));
-    links.references.extend(left_out);
-    links.references.sort_unstable();
+    if !left_out.is_empty() {
+        let left_out = left_out.into_iter().map(|span| (span, Target::Open));
+        links.references.extend(left_out);
+        links.references.sort_unstable();
+    }
     links
 }
 
@@ -349,18 +353,22 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         links.sort_unstable();
         links.dedup();
         let mut references = Vec::<(Span, Target)>::with_capacity(links.len());
-        let mut seen = FxHashSet::default();
+        let mut seen = FxHashSet::with_capacity_and_hasher(
+            definitions.len() + links.len(),
+            Default::default(),
+        );
         seen.extend(definitions.iter().map(|(span, _)| *span));
+        let mut targets = Vec::new();
         for group in links.chunk_by(|one, other| one.0 == other.0) {
             let span = group[0].0;
             let is_new = seen.insert(span);
-            let targets = group.iter().map(|(_, target)| match is_spent {
-                true => Target::Open,
-                false => *target,
-            });
-            let mut targets = targets
-                .filter(|target| !view.is_outside(*target))
-                .collect::<Vec<_>>();
+            targets.clear();
+            for (_, target) in group {
+                let target = if is_spent { Target::Open } else { *target };
+                if !view.is_outside(target) {
+                    targets.push(target);
+                }
+            }
             targets.dedup();
             if targets.is_empty() && is_new {
                 let target = match group {
@@ -371,7 +379,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
             }
             let has_open = targets.contains(&Target::Open);
             let is_only = targets.len() == 1;
-            for target in targets {
+            for &target in &targets {
                 match target {
                     Target::Local(number) if self.out.locals[number as usize] == span => {
                         definitions.push((span, target));
@@ -477,7 +485,7 @@ fn signature_part(node: Node<'_>) -> Node<'_> {
 /// Skip built-in attributes and bare markers during fallback identifier scanning.
 fn is_plain_attribute(node: Node<'_>, text: &str) -> bool {
     let attribute = node.part(Kind::Attribute);
-    let name = attribute.and_then(|attribute| attribute.parts().first().copied());
+    let name = attribute.and_then(|attribute| attribute.iter_parts().next());
     let Some(name) = name else {
         return true;
     };

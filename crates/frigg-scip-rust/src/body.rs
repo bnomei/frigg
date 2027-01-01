@@ -437,56 +437,63 @@ impl<'b, 'p> Body<'b, 'p> {
     // Value paths and associated items
 
     fn path_value(&mut self, s: Text<'_>, node: Node<'_>) -> Ty {
+        if matches!(node.k(), Kind::Identifier | Kind::SelfValue) {
+            return self.named_value(node.text(s.text), s.origin.span(node.place()));
+        }
         let mut ast = Ast::default();
         let Some(path) = self.lower(s, &mut ast).path(node) else {
             return Ty::Unknown;
         };
-        self.lowered_path_value(&ast, path)
+        if let Some(only) = ast.single_name(path)
+            && let Some(ty) = self.local_value(only.name, only.span)
+        {
+            return ty;
+        }
+        self.resolve_path_value(&ast, path)
     }
 
-    fn lowered_path_value(&mut self, ast: &Ast, path: PathId) -> Ty {
-        if let Some(only) = ast.single_name(path) {
-            let found = match self.variable(only.name, only.span) {
-                Some(position) => {
-                    let variable = &self.variables[position];
-                    let hidden_by = self.view.declared_between(
-                        self.scope,
-                        Some(variable.scope),
-                        only.name,
-                        Space::Values,
-                        Some(position),
-                    );
-                    match hidden_by {
-                        None => Found::One(variable),
-                        // An unresolved item shadows the local only in the value namespace.
-                        Some(Res::External | Res::Unknown) => Found::Open,
-                        Some(_) => Found::None,
-                    }
+    fn local_value(&mut self, name: Name, span: Span) -> Option<Ty> {
+        let found = match self.variable(name, span) {
+            Some(position) => {
+                let variable = &self.variables[position];
+                let hidden_by = self.view.declared_between(
+                    self.scope,
+                    Some(variable.scope),
+                    name,
+                    Space::Values,
+                    Some(position),
+                );
+                match hidden_by {
+                    None => Found::One(variable),
+                    // An unresolved item shadows the local only in the value namespace.
+                    Some(Res::External | Res::Unknown) => Found::Open,
+                    Some(_) => Found::None,
                 }
-                // A locally defined macro may capture a variable at its definition site.
-                None if only.span.is_none()
-                    && self.variables.iter().any(|other| other.name == only.name) =>
-                {
-                    Found::Open
-                }
-                None => Found::None,
-            };
-            match self.with_removed(only.name, found) {
-                Found::One(variable) => {
-                    let (number, ty) = (variable.number, variable.ty.clone());
-                    self.behind = variable.behind.clone();
-                    if only.name != Name::SELF || !self.out.locals[number as usize].is_none() {
-                        self.out.add(only.span, Target::Local(number));
-                    }
-                    return ty;
-                }
-                Found::Open => {
-                    self.out.add(only.span, Target::Open);
-                    return Ty::Unknown;
-                }
-                Found::None => {}
             }
+            // A locally defined macro may capture a variable at its definition site.
+            None if span.is_none() && self.variables.iter().any(|other| other.name == name) => {
+                Found::Open
+            }
+            None => Found::None,
+        };
+        match self.with_removed(name, found) {
+            Found::One(variable) => {
+                let (number, ty) = (variable.number, variable.ty.clone());
+                self.behind = variable.behind.clone();
+                if name != Name::SELF || !self.out.locals[number as usize].is_none() {
+                    self.out.add(span, Target::Local(number));
+                }
+                Some(ty)
+            }
+            Found::Open => {
+                self.out.add(span, Target::Open);
+                Some(Ty::Unknown)
+            }
+            Found::None => None,
         }
+    }
+
+    fn resolve_path_value(&mut self, ast: &Ast, path: PathId) -> Ty {
         let segments = ast.segments(path);
         let (start, used) = self.with_reader(ast, |reader| reader.start(path, Space::Values));
         let own = match start {
@@ -2488,10 +2495,14 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
-    fn named_value(&mut self, name: &str, span: Span) {
+    fn named_value(&mut self, name: &str, span: Span) -> Ty {
+        let name = self.names.intern(name.strip_prefix("r#").unwrap_or(name));
+        if let Some(ty) = self.local_value(name, span) {
+            return ty;
+        }
         let mut ast = Ast::default();
         let segment = Segment {
-            name: self.names.intern(name.strip_prefix("r#").unwrap_or(name)),
+            name,
             span,
             arguments: List::default(),
             has_arguments: false,
@@ -2501,7 +2512,7 @@ impl<'b, 'p> Body<'b, 'p> {
             segments,
             ..Path::default()
         });
-        self.lowered_path_value(&ast, path);
+        self.resolve_path_value(&ast, path)
     }
 
     /// Tokio `select!`: `pattern = future, if condition => handler`.

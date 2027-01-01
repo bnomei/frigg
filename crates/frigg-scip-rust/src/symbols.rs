@@ -2,6 +2,7 @@
 //! Package versions are omitted to keep `frigg rust <package> . <target>/module/Type#method().`
 //! stable across releases.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use frigg_scip::{Definition, Key, Suffix, SymbolKind, Symbols, Writer};
@@ -19,10 +20,15 @@ use crate::types::{NO_VARIANT, Target, View};
 const MAX_TYPE_TEXT: usize = 200;
 
 /// Give active `cfg` alternatives the unsuffixed symbol without renumbering source indices.
-fn kept_first<T>(all: &[T], removal: impl Fn(&T) -> Removal) -> impl Iterator<Item = (u16, &T)> {
+fn kept_first<T>(
+    all: &[T],
+    removal: impl Fn(&T) -> Removal + Copy,
+) -> impl Iterator<Item = (u16, &T)> {
     let numbered = (0..NO_VARIANT).zip(all);
-    let (kept, removed): (Vec<_>, Vec<_>) = numbered.partition(|(_, part)| removal(part).is_kept());
-    kept.into_iter().chain(removed)
+    let kept = numbered
+        .clone()
+        .filter(move |(_, part)| removal(part).is_kept());
+    kept.chain(numbered.filter(move |(_, part)| !removal(part).is_kept()))
 }
 
 impl Project {
@@ -320,14 +326,20 @@ fn implemented(view: &View<'_>, id: DefId) -> Option<DefId> {
     (!view.is_std(found)).then_some(found)
 }
 
-fn describe(view: &View<'_>, target: Target, written: &str) -> Option<(String, SymbolKind)> {
-    let written = || written.strip_prefix("r#").unwrap_or(written).to_owned();
+fn describe<'a>(
+    view: &'a View<'_>,
+    target: Target,
+    written: &'a str,
+) -> Option<(Cow<'a, str>, SymbolKind)> {
+    let written = || Cow::Borrowed(written.strip_prefix("r#").unwrap_or(written));
     Some(match target {
         Target::Def(def) => {
             let item = view.item(def);
             let name = match item.data {
-                ItemData::Impl { .. } => format!("impl {}", view.unrecorded().impl_name(def)),
-                _ => view.names.text(item.name).to_owned(),
+                ItemData::Impl { .. } => {
+                    Cow::Owned(format!("impl {}", view.unrecorded().impl_name(def)))
+                }
+                _ => Cow::Borrowed(view.names.text(item.name)),
             };
             (name, kind(view, def, item))
         }
@@ -336,7 +348,7 @@ fn describe(view: &View<'_>, target: Target, written: &str) -> Option<(String, S
                 "" => &view.crate_at(module).name,
                 name => name,
             };
-            (name.to_owned(), SymbolKind::Module)
+            (Cow::Borrowed(name), SymbolKind::Module)
         }
         Target::Variant(..) => (written(), SymbolKind::EnumMember),
         Target::Field(..) => (written(), SymbolKind::Field),

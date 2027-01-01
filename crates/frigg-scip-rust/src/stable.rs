@@ -58,6 +58,8 @@ pub(crate) struct Ids {
     modules: Vec<Option<Key>>,
     /// Variants, named fields and type parameters.
     parts: FxHashMap<Target, Key>,
+    /// Precomputed `hash_text` values for shared `project.names`.
+    name_hashes: Vec<u64>,
 }
 
 struct IdBuilder<'p> {
@@ -68,10 +70,17 @@ struct IdBuilder<'p> {
 
 impl Ids {
     pub(crate) fn new(project: &Project, symbols: &mut Symbols) -> Self {
+        let name_hashes = project
+            .names
+            .texts()
+            .iter()
+            .map(|text| hash_text(text))
+            .collect();
         let ids = Self {
             defs: vec![None; project.defs.len()],
             modules: vec![None; project.modules.len()],
-            ..Self::default()
+            parts: FxHashMap::default(),
+            name_hashes,
         };
         let mut builder = IdBuilder {
             project,
@@ -137,7 +146,12 @@ impl Ids {
 
     /// Replace run-local IDs with stable symbol and spelling hashes.
     pub(crate) fn key<'t>(&self, question: Question, text: impl Fn(Name) -> &'t str) -> u64 {
-        let name = |name: Name| hash_text(text(name));
+        let name = |name: Name| {
+            self.name_hashes
+                .get(name.0 as usize)
+                .copied()
+                .unwrap_or_else(|| hash_text(text(name)))
+        };
         let (kind, one, other) = match question {
             Question::Def(def) => (0, self.def(def), 0),
             Question::Module(module) => (1, self.module(module), 0),

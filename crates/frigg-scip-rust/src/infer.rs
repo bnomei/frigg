@@ -3,9 +3,13 @@
 
 use std::sync::Arc;
 
+use smallvec::SmallVec;
+
 use crate::ast::{ItemData, Name, PathId, SelfKind};
 use crate::project::{DefId, Head, ModuleId, Primitive, Space};
-use crate::types::{Args, Bound, Bounds, DefTypes, MAX_SIZE, Projection, Signature, Ty, View};
+use crate::types::{
+    Args, Bindings, Bound, Bounds, DefTypes, MAX_SIZE, Projection, Signature, Ty, View,
+};
 
 #[derive(Debug, Clone)]
 enum Variable {
@@ -249,9 +253,8 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.doubted.truncate(mark.variables);
     }
 
-    /// Follow only the outermost chain of variable bindings.
-    pub(crate) fn shallow(&self, ty: &Ty) -> Ty {
-        let mut ty = ty;
+    /// Follow only the outermost chain of variable bindings without cloning.
+    fn shallow_ref<'a>(&'a self, mut ty: &'a Ty) -> &'a Ty {
         let mut passed = 0;
         while let Ty::Var(number) = ty {
             match &self.variables[*number as usize] {
@@ -261,7 +264,12 @@ impl<'v, 'p> Infer<'v, 'p> {
             passed += 1;
         }
         self.view.spend(passed / 16);
-        ty.clone()
+        ty
+    }
+
+    /// Follow only the outermost chain of variable bindings.
+    pub(crate) fn shallow(&self, ty: &Ty) -> Ty {
+        self.shallow_ref(ty).clone()
     }
 
     /// Substitute nested variables up to the expansion limit, then fall back to unknown.
@@ -275,21 +283,21 @@ impl<'v, 'p> Infer<'v, 'p> {
     }
 
     fn resolve_within(&self, ty: &Ty, left: &mut usize, parts: &mut usize) -> Ty {
-        let change = &mut |ty: &Ty| {
+        let mut change = |ty: &Ty| {
             *parts += 1;
             match ty {
-                Ty::Var(_) => match self.shallow(ty) {
+                Ty::Var(_) => match self.shallow_ref(ty) {
                     Ty::Var(_) => None,
                     _ if *left == 0 => Some(Ty::Unknown),
                     known => {
                         *left -= 1;
-                        Some(self.resolve_within(&known, left, parts))
+                        Some(self.resolve_within(known, left, parts))
                     }
                 },
                 _ => None,
             }
         };
-        ty.change(change).unwrap_or_else(|| ty.clone())
+        ty.change(&mut change).unwrap_or_else(|| ty.clone())
     }
 
     fn has_variables(&self, ty: &Ty) -> bool {
@@ -311,12 +319,12 @@ impl<'v, 'p> Infer<'v, 'p> {
         ty.any(&mut |ty| {
             *parts += 1;
             match ty {
-                Ty::Var(_) => match self.shallow(ty) {
+                Ty::Var(_) => match self.shallow_ref(ty) {
                     Ty::Var(_) => true,
                     _ if *left == 0 => true,
                     known => {
                         *left -= 1;
-                        self.has_variables_within(&known, left, parts)
+                        self.has_variables_within(known, left, parts)
                     }
                 },
                 _ => false,
@@ -562,7 +570,8 @@ impl<'v, 'p> Infer<'v, 'p> {
             return Choice::Maybe;
         }
         let own = self.shallow(own);
-        let mut heads = vec![None];
+        let mut heads = SmallVec::<[Option<Head>; 2]>::new();
+        heads.push(None);
         match &own {
             Ty::Var(variable) => match self.variables[*variable as usize] {
                 Variable::Integer => {
@@ -656,9 +665,9 @@ impl<'v, 'p> Infer<'v, 'p> {
             Choice::Impl(id, ..)
                 if (is_left_out || derives_more && is_conversion)
                     && (self.has_unknown_header(id)
-                        || arguments.iter().any(|ty| match self.shallow(ty) {
+                        || arguments.iter().any(|ty| match self.shallow_ref(ty) {
                             Ty::Unknown => true,
-                            Ty::Var(variable) => self.is_doubted(variable),
+                            Ty::Var(variable) => self.is_doubted(*variable),
                             _ => false,
                         })) =>
             {
@@ -734,7 +743,12 @@ impl<'v, 'p> Infer<'v, 'p> {
                     && !is_likely
                     && Some(wanted) == self.view.lang.from
                     && let (Some(exact), Some(generic), [input]) = (sure, possible, arguments)
-                    && self.excludes_derived_conversion(own, &self.shallow(input), exact, generic)
+                    && self.excludes_derived_conversion(
+                        own,
+                        self.shallow_ref(input),
+                        exact,
+                        generic,
+                    )
                 {
                     // Keep looking: a third viable impl still makes the call ambiguous.
                     continue;
@@ -1130,7 +1144,7 @@ impl<'v, 'p> Infer<'v, 'p> {
             Fact::Implements(own, _) => own,
             Fact::Equals(_, projection) => &projection.own,
         };
-        matches!(self.shallow(own), Ty::Var(_))
+        matches!(self.shallow_ref(own), Ty::Var(_))
     }
 
     /// `false` requests another pass, subject to the retry limit.
@@ -1277,7 +1291,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         match self.view.lang.future {
             Some(future) => Ty::Impl(
                 vec![Bound {
-                    bindings: Arc::from([(Name::OUTPUT, result)]),
+                    bindings: Bindings::from([(Name::OUTPUT, result)]),
                     ..Bound::plain(future)
                 }]
                 .into(),
@@ -1475,12 +1489,12 @@ impl<'v, 'p> Infer<'v, 'p> {
     pub(crate) fn steps(&mut self, ty: &Ty) -> (Vec<Ty>, bool) {
         let mut steps = vec![self.shallow(ty)];
         loop {
-            let last = steps[steps.len() - 1].clone();
-            if let Ty::Array(element, _) = &last {
+            let last = &steps[steps.len() - 1];
+            if let Ty::Array(element, _) = last {
                 steps.push(Ty::Slice(element.clone()));
                 return (steps, true);
             }
-            match self.deref(&last) {
+            match self.deref(last) {
                 Step::Next(next) => {
                     let next = self.shallow(&next);
                     if steps.len() > 10 || steps.contains(&next) {
@@ -1693,7 +1707,7 @@ impl<'v, 'p> Infer<'v, 'p> {
     /// `into_iter()` borrows arrays before edition 2021 and boxed slices before 2024.
     fn skips_into_iter(&self, step: &Ty, name: Name, scope: ModuleId) -> bool {
         let edition = self.view.crate_at(scope).edition;
-        let is_slice = |ty: &Ty| matches!(self.shallow(ty), Ty::Slice(_));
+        let is_slice = |ty: &Ty| matches!(self.shallow_ref(ty), Ty::Slice(_));
         let skips = match step {
             Ty::Array(..) => edition < 2021,
             Ty::Adt(def, parts) => {
@@ -1765,7 +1779,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let is_condition = doubt == Doubt::Condition;
         // For uncertain bounds alone, an unknown receiver would match every candidate.
         let is_known = |step: &&Ty| {
-            let step = self.shallow(step);
+            let step = self.shallow_ref(step);
             !is_condition || !matches!(step, Ty::External | Ty::Unknown | Ty::Var(_))
         };
         let steps = steps.iter().filter(is_known).collect::<Vec<_>>();
@@ -1946,7 +1960,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         is_lonely: bool,
         attempt: impl Fn(&mut Self, &Candidate) -> (Truth, Option<Associated>),
     ) -> Lookup {
-        let mut found = Vec::new();
+        let mut found = SmallVec::<[&Candidate; 2]>::new();
         let mut is_open = false;
         // Each probe starts with the same bindings. Replay only the winner because
         // rollback also discards the fresh variables in its substitution.
@@ -2152,29 +2166,29 @@ impl<'v, 'p> Infer<'v, 'p> {
 
     /// Includes unsuffixed integer variables.
     pub(crate) fn is_integer(&self, ty: &Ty) -> bool {
-        match self.shallow(ty) {
+        match self.shallow_ref(ty) {
             Ty::Primitive(primitive) => primitive.is_integer(),
-            Ty::Var(variable) => matches!(self.variables[variable as usize], Variable::Integer),
+            Ty::Var(variable) => matches!(self.variables[*variable as usize], Variable::Integer),
             _ => false,
         }
     }
 
     pub(crate) fn is_number(&self, ty: &Ty) -> bool {
-        match self.shallow(ty) {
+        match self.shallow_ref(ty) {
             Ty::Primitive(primitive) => primitive.is_integer() || primitive.is_float(),
-            Ty::Var(variable) => !matches!(self.variables[variable as usize], Variable::Free),
+            Ty::Var(variable) => !matches!(self.variables[*variable as usize], Variable::Free),
             _ => false,
         }
     }
 }
 
-/// Receiver search order at each dereference step.
-fn adjustments(step: &Ty) -> [Ty; 3] {
-    [
-        step.clone(),
-        Ty::Ref(false, step.clone().into()),
-        Ty::Ref(true, step.clone().into()),
-    ]
+/// Try the value first, allocating borrowed receivers only if lookup continues.
+fn adjustments(step: &Ty) -> impl Iterator<Item = Ty> {
+    std::iter::once(step.clone()).chain(
+        [false, true]
+            .into_iter()
+            .map(|mutable| Ty::Ref(mutable, step.clone().into())),
+    )
 }
 
 pub(crate) enum Step {
