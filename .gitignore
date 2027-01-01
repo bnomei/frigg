@@ -25,6 +25,9 @@ dist
 
 .frigg
 /docs/*
+!/docs/README.md
+!/docs/agent-workflows.md
+!/docs/benchmarks.md
 !/docs/performance.md
 !/docs/portable-cache.md
 !/docs/reference.md

@@ -5,75 +5,85 @@
 [![Discord](https://flat.badgen.net/badge/discord/bnomei?color=7289da&icon=discord&label)](https://discordapp.com/users/bnomei)
 [![Buy me a coffee](https://flat.badgen.net/badge/icon/donate?icon=buymeacoffee&color=FF813F&label)](https://www.buymeacoffee.com/bnomei)
 
-**Frigg is local code search and navigation for coding agents.** It serves your repositories over the Model Context Protocol (MCP). Claude, Codex, Amp, Cursor and other clients can share one running process and follow a search result straight to the source.
+**Frigg gives coding agents local code search and navigation over MCP.**
+Ask “Where do we retry failed uploads?” Frigg [ranks likely files](docs/agent-workflows.md#choose-a-search).
+Your agent can trace the calls, check how similar code handles failures and
+cite just the relevant lines instead of reading whole files.
 
-Ask “What would break if I renamed `parse_config`?” Frigg can find the declaration, distinguish its callers from unrelated uses of the same name, and return just the lines your agent needs to check. If you only know what the code does, hybrid search ranks files using text, paths, relationships between symbols and optional embeddings.
+In [this Rust example](docs/agent-workflows.md#check-a-refactor), two functions
+share the name `parse_port`. ripgrep finds five mentions. An ast-grep pattern
+finds two direct calls, one to each function. Select the network port parser
+in Frigg and you get **the two uses to rename: a direct call and a callback**.
 
-[![Frigg in a terminal](https://raw.githubusercontent.com/bnomei/frigg/main/frigg.gif)](https://asciinema.org/a/1260121)
+Amp, Claude Code, Codex and Cursor can share one persistent server across
+repositories. Frigg tracks uncommitted edits in your checkout without a
+separate indexer or a [hosted service like Sourcegraph Cloud](docs/README.md#run-frigg).
 
-## Quickstart
+[Guides](docs/README.md) · [CLI and MCP reference](docs/reference.md) · [Terminal demo](https://asciinema.org/a/1260121)
 
-Install from source with Rust 1.92 or newer:
+## Install and run
+
+Install from `main` with Rust 1.92 or newer. [Prebuilt packages](docs/reference.md#1-install-frigg)
+can lag behind `main`.
 
 ```sh
 cargo install --locked --git https://github.com/bnomei/frigg.git frigg
 ```
 
-Prefer a prebuilt binary? The [installer and packages](docs/reference.md#1-install-frigg) follow [published releases](https://github.com/bnomei/frigg/releases), which can lag behind the source.
-
-From the root of a trusted Git checkout, build the index and start the server:
+Run these commands from the root of a [trusted Git checkout](docs/reference.md#safety-and-boundaries).
+Installed indexers can run project code.
 
 ```sh
 frigg index
 frigg serve --workspace-root "$PWD"
 ```
 
-Connect your MCP client to `http://127.0.0.1:37444/mcp`. Ask it to **use Frigg to find a function, show its callers and cite the source lines**. Keep the server running to watch for edits. Repeat `--workspace-root` to share more repositories.
+Look for `ok index: complete status=ok`. Leave the server running and
+[connect your MCP client](docs/reference.md#4-add-client-configuration) to
+`http://127.0.0.1:37444/mcp`. Try the [Rust example](docs/agent-workflows.md)
+or substitute a function from your project:
 
-For client-specific setup, preview what `frigg adopt --client amp --dry-run` would change. Replace `amp` with `claude`, `codex`, `cursor` or `copilot` as needed. For a single client over stdio, launch `frigg --workspace-root /absolute/path/to/repo` without `serve`. Stdio leaves watching off by default.
+> Use Frigg to find the `parse_port` that returns `Option<u16>`. Where is it
+> called or passed as a callback? Cite the file and line for each use.
 
-## First index in seconds
+See [how the answer changes after an edit](docs/agent-workflows.md#ask-again-after-an-edit).
 
-| Repository | Files scanned | Fresh `init` + `index` |
-| --- | ---: | ---: |
-| [bat](https://github.com/sharkdp/bat) | 846 | 0.8 s |
-| [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | 1,314 | 2.3 s |
-| [Ruff](https://github.com/astral-sh/ruff) | 9,501 | 3.5 s |
-| [Blood compiler](https://github.com/anomalyco/blood) | 7,660 | 10 s |
+## Language support
 
-These are rounded medians of ten runs on an eight-core Linux machine, starting without `.frigg/`, with built-in navigation on and embeddings off. A subsequent `frigg index --changed` with no edits took about 30–150 ms on these checkouts.
+Frigg has [built-in navigation and structural search](docs/reference.md#precise-navigation-with-scip)
+for **14 languages**: Rust, Blood, Python, Go, TypeScript (including TSX), Java,
+Kotlin, PHP, Blade, Lua, Roc, Nim, Goose and Rattle. Text search works on other files too.
 
-## What your agent can ask
+## Speed and memory
 
-| Question | Start with |
-| --- | --- |
-| Where does this exact error occur? | `search_text` for literals or regex, then `read_match` |
-| Where do we retry failed uploads? | `search_hybrid` for a concept, then `read_file` |
-| Which `send` does this line call? | `go_to_definition` at the source position |
-| Who uses this API? | `search_symbol`, then pass the chosen `target_ref` as `target` to `find_references` or `impact_bundle` |
-| Which functions match this syntax pattern? | `inspect_syntax_tree` and `search_structural` |
+On Linux, a fresh index of Ruff's 9,501 files took **2.7 seconds**. Updating it
+after a one-file edit took **585 ms**. In a separate test, six clients shared
+one server for 12 rounds. After the clients disconnected each round, resident
+memory settled at **188–202 MiB**. [See timings and peak memory](docs/benchmarks.md).
 
-Frigg parses **14 source languages**: Rust, Blood, Python, Go, TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Java, Kotlin, PHP, Blade, Lua, Roc, Nim, Goose and [Rattle](docs/reference.md#rattle). Text search also works on other file types.
+## Why Frigg combines search and navigation
 
-### Moving to v1
+A bug report says “uploads retry forever.” The code might call the delay
+`backoff` and the limit `max_attempts`. The [turbopuffer guide to hybrid search](https://turbopuffer.com/docs/hybrid)
+shows how to combine exact terms with matches by meaning.
 
-Earlier versions needed separate indexers for precise navigation. Frigg now ships its Rust parser, grammars and **12 built-in SCIP resolvers** for all 14 languages. Java and Kotlin share `kotlin`; PHP and Blade share `php`. You can skip the separate indexing step. [External indexers and supplied SCIP files](docs/reference.md#precise-navigation-with-scip) can still take precedence. Navigation distinguishes precise links from partial or inferred results.
+Cursor [indexed millions of codebases with turbopuffer](https://turbopuffer.com/blog/turbopuffer#customers).
+On [Cursor Context Bench](https://cursor.com/blog/semsearch), the team reported
+“on average 12.5% higher accuracy in answering questions” when its agent could
+use semantic search alongside tools like grep.
 
-## What stays local
+Once you find the retry policy, which uploads would a change affect?
+As [Sourcegraph puts it](https://sourcegraph.com/blog/context-engineering),
+“A function and the three places calling it are semantically related and
+textually distant.”
 
-Frigg stores indexes in `.frigg/` and respects ignore rules. Keep secrets out of the index and use trusted repositories: Frigg can run an installed external indexer when one is available. Text search runs in-process by default and does not require `rg`.
+Frigg [ranks files locally](docs/agent-workflows.md#choose-a-search) using text,
+paths, relationships between symbols and optional [embeddings](docs/reference.md#semantic-search).
+From the retry function, your agent can [follow its callers](docs/reference.md#references-calls-and-coverage)
+and check which ones override the limit.
 
-Semantic search is off by default. The [local provider](docs/reference.md#semantic-search) downloads MiniLM weights on first use and embeds code on your machine. Remote providers send text to the configured service. After enabling embeddings or changing models, run `frigg index`.
+For more on how agents search, see two talks by turbopuffer’s Kuba Rogut:
+[RAG is dead, right??](https://www.youtube.com/watch?v=UM6sFg_jdlE) and
+[Benchmarking semantic code retrieval on Claude Code](https://www.youtube.com/watch?v=zKk7sDMGDEQ).
 
-## Documentation
-
-- [Client configuration](docs/reference.md#4-add-client-configuration) and [Frigg search skill](skills/frigg-first-code-search/)
-- [CLI and MCP reference](docs/reference.md#cli-reference), [settings](docs/reference.md#configuration) and [troubleshooting](docs/reference.md#troubleshooting)
-- [Operator runbook](docs/operator-runbook.md) and [portable CI caches](docs/portable-cache.md)
-- [Development](docs/reference.md#development), [performance SOP](docs/performance.md) and [changelog](CHANGELOG.md)
-
-## License
-
-Frigg's package license is [MIT](LICENSE) AND [Apache-2.0](crates/cli/LICENSES/Apache-2.0.txt) AND [MPL-2.0](crates/cli/LICENSES/MPL-2.0.txt).
-
-The [grammar crates](crates/grammars/) include upstream rules and license notices. The Blood grammar and standard library signatures come from [anomalyco/blood](https://github.com/anomalyco/blood). See the [grammar source](crates/grammars/blood/UPSTREAM) and [signature source](crates/frigg-scip-blood/std/UPSTREAM) for the pinned versions.
+[Licenses and credits](docs/README.md#licenses-and-credits)

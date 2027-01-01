@@ -1,6 +1,6 @@
 # Frigg reference
 
-[Quickstart](../README.md#quickstart) · [Client setup](#4-add-client-configuration) · [Repository lifetime](#open-and-close-repositories) · [CLI](#cli-reference) · [MCP tools](#mcp-tool-surface) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
+[Install and run](../README.md#install-and-run) · [Guides](README.md) · [Client setup](#4-add-client-configuration) · [Repository lifetime](#open-and-close-repositories) · [CLI](#cli-reference) · [MCP tools](#mcp-tool-surface) · [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 
 ## Quickstart
 
@@ -177,6 +177,7 @@ Manual stdio configuration for a single local client:
 
 ### 5. Use Frigg from an MCP client
 
+For a worked example, [trace a setting and check a rename](agent-workflows.md).
 Start with the most specific clue you have. In a single repository, normally omit `repository_id`.
 Use `workspace` to [open a repository](#open-and-close-repositories) or check scope and freshness
 if results look wrong. For a broad question, try `search_hybrid`, then verify a concrete hit.
@@ -598,8 +599,10 @@ After enabling semantic search for an existing repository, or after changing the
 
 ## Precise navigation with SCIP
 
-Frigg uses SCIP links for navigation. Its built-in resolvers read source files and manifests
-without compiling the project or executing project code. They store navigation data under
+Frigg ships [12 built-in SCIP resolvers](../crates/cli/src/languages/resolvers.rs) for
+[14 source languages](../crates/cli/src/languages/registry.rs). You don't need to install
+a separate indexer. The resolvers link definitions to their uses by reading source files and
+manifests without compiling the project or executing project code. They store navigation data under
 `.frigg/`, for example `.frigg/rust/index.scip`, separately from `search_hybrid` ranking.
 When links are missing, navigation may fall back to heuristics or leave the target unresolved.
 Check [coverage and row precision](#references-calls-and-coverage) before ruling out uses.
